@@ -1,9 +1,24 @@
 import type { SteamBackgroundItem } from '../data/backgrounds';
 
-const STEAM_CDN = 'https://cdn.akamai.steamstatic.com/steamcommunity/public/images/items';
+const STEAM_CDN = 'https://shared.akamai.steamstatic.com/community_assets/images/items';
+
+const KNOWN_GAMES: Record<number, string> = {
+  570: 'Dota 2',
+  730: 'Counter-Strike 2',
+  1091500: 'Cyberpunk 2077',
+  1245620: 'ELDEN RING',
+  1263950: 'Steam Points Shop',
+  2861690: 'Steam Summer Sale 2024',
+  1600530: 'Steam Points Shop',
+  1145360: 'Hades',
+  105600: 'Terraria',
+  367520: 'Hollow Knight',
+  413150: 'Stardew Valley',
+  292030: 'The Witcher 3',
+  1086940: "Baldur's Gate 3",
+};
 
 export interface LiveSteamBackgroundResult extends SteamBackgroundItem {
-  videoUrl?: string;
   isLiveSteam?: boolean;
 }
 
@@ -19,6 +34,7 @@ interface RawRewardItem {
     item_image_small?: string;
     item_movie_webm?: string;
     item_movie_mp4?: string;
+    animated?: boolean;
   };
 }
 
@@ -29,6 +45,10 @@ function buildAssetUrl(appid: number, filename?: string): string {
 }
 
 function mapRewardItem(item: RawRewardItem): LiveSteamBackgroundResult | null {
+  // Strictly enforce full Profile Backgrounds only (community_item_class === 3).
+  // Class 15 are Mini Profile Backgrounds; animated full backgrounds are class 3 with animated=true.
+  if (item.community_item_class !== 3) return null;
+
   const appid = item.appid ?? 0;
   const community = item.community_item_data ?? {};
   const name =
@@ -43,16 +63,18 @@ function mapRewardItem(item: RawRewardItem): LiveSteamBackgroundResult | null {
   const webm = buildAssetUrl(appid, community.item_movie_webm);
   const mp4 = buildAssetUrl(appid, community.item_movie_mp4);
   const videoUrl = webm || mp4 || undefined;
-  const isAnimated = Boolean(videoUrl || item.community_item_class === 15);
+  const isAnimated = Boolean(videoUrl || community.animated);
 
   const previewUrl = staticImg || videoUrl || '';
   const fullUrl = isAnimated ? videoUrl || staticImg : staticImg;
   if (!previewUrl || !fullUrl) return null;
 
+  const gameName = KNOWN_GAMES[appid] || (appid ? `Steam App ${appid}` : 'Steam Points Shop');
+
   return {
     id: `steam-${appid}-${item.defid ?? name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
     name,
-    game: appid ? `Steam App ${appid}` : 'Steam Points Shop',
+    game: gameName,
     type: isAnimated ? 'animated' : 'static',
     previewUrl,
     fullUrl,
@@ -64,7 +86,7 @@ function mapRewardItem(item: RawRewardItem): LiveSteamBackgroundResult | null {
     marketUrl: `https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=${encodeURIComponent(name)}`,
     pricePoints: Number(item.point_cost ?? (isAnimated ? 2000 : 500)),
     dominantColor: '#1b2838',
-    tags: [isAnimated ? 'анимированный' : 'статичный', `app:${appid}`],
+    tags: [isAnimated ? 'анимированный' : 'статичный', gameName.toLowerCase(), `app:${appid}`],
     isLiveSteam: true,
   };
 }
@@ -77,7 +99,7 @@ function parseSteamQueryUrl(raw: string): {
   const trimmed = raw.trim();
   if (!trimmed) return {};
 
-  // Direct CDN image/video link
+  // Direct Steam CDN image/video link
   if (
     /^https?:\/\//i.test(trimmed) &&
     /\.(jpe?g|png|webp|gif|webm|mp4|mov)(\?|#|$)/i.test(trimmed)
@@ -116,7 +138,7 @@ function parseSteamQueryUrl(raw: string): {
   return { searchTerm: trimmed };
 }
 
-async function fetchJsonWithTimeout(url: string, timeoutMs = 5500): Promise<unknown> {
+async function fetchJsonWithTimeout(url: string, timeoutMs = 6000): Promise<unknown> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -129,8 +151,8 @@ async function fetchJsonWithTimeout(url: string, timeoutMs = 5500): Promise<unkn
 }
 
 /**
- * Searches public Steam Points Shop Profile Backgrounds (class 3 & 15).
- * Attempts direct fetch first, then CORS-safe public proxies so it works on GitHub Pages.
+ * Searches public Steam Points Shop Profile Backgrounds (community_item_class === 3).
+ * Uses indexed query param community_item_classes[0]=3 and CORS-enabled shared.akamai.steamstatic.com.
  */
 export async function searchSteamBackgroundsLive(
   query: string,
@@ -145,22 +167,21 @@ export async function searchSteamBackgroundsLive(
     return { items: [], directMedia: parsed.directMedia };
   }
 
+  const requestedCount = opts.count ?? 24;
+  const fetchCount =
+    opts.filter === 'animated' || opts.filter === 'static'
+      ? Math.max(50, requestedCount * 2)
+      : requestedCount;
+
   const params = new URLSearchParams({
-    count: String(opts.count ?? 24),
+    count: String(fetchCount),
     language: 'english',
   });
-  // Class 3 = Profile backgrounds; Steam API returns both static & animated when queried
-  if (opts.filter === 'animated') {
-    params.append('community_item_classes[]', '15');
-  } else if (opts.filter === 'static') {
-    params.append('community_item_classes[]', '3');
-  } else {
-    params.append('community_item_classes[]', '3');
-    params.append('community_item_classes[]', '15');
-  }
+  // MUST use indexed notation so Steam enforces the Profile Background class filter
+  params.set('community_item_classes[0]', '3');
 
   if (parsed.appId) {
-    params.append('appids[0]', parsed.appId);
+    params.set('appids[0]', parsed.appId);
   } else if (parsed.searchTerm) {
     params.set('search_term', parsed.searchTerm);
   }
@@ -180,10 +201,17 @@ export async function searchSteamBackgroundsLive(
       };
       const defs = data?.response?.definitions;
       if (Array.isArray(defs)) {
-        const items = defs
+        let items = defs
           .map(mapRewardItem)
           .filter((x): x is LiveSteamBackgroundResult => x !== null);
-        return { items };
+
+        if (opts.filter === 'animated') {
+          items = items.filter((item) => item.type === 'animated');
+        } else if (opts.filter === 'static') {
+          items = items.filter((item) => item.type === 'static');
+        }
+
+        return { items: items.slice(0, requestedCount) };
       }
     } catch (err) {
       lastErr = err instanceof Error ? err.message : 'CORS / Network error';
@@ -194,6 +222,6 @@ export async function searchSteamBackgroundsLive(
     items: [],
     error:
       lastErr ||
-      'Не удалось подключиться к API Steam (CORS/сеть). Вы можете вставить прямую ссылку на .jpg/.webm или загрузить файл.',
+      'Не удалось подключиться к API Steam (CORS/сеть). Вы можете вставить прямую ссылку на фон Steam (.jpg/.webm) или загрузить файл.',
   };
 }

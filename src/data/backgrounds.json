@@ -1,170 +1,629 @@
 [
   {
-    "id": "deep-orbit",
-    "name": "Орбитальное кольцо",
-    "game": "Космическая коллекция",
+    "id": "steam-1263950-80045",
+    "name": "Ink",
+    "game": "Steam Points Shop",
     "type": "animated",
-    "assetKey": "deep-orbit",
-    "previewUrl": "./assets/backgrounds/deep-orbit.jpg",
-    "fullUrl": "./assets/backgrounds/deep-orbit.jpg",
-    "pointsShopUrl": "https://store.steampowered.com/points/shop/c/backgrounds",
-    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=orbit",
-    "pricePoints": 2000,
-    "dominantColor": "#285880",
-    "tags": ["космос", "синий", "станция", "анимированный"]
-  },
-  {
-    "id": "midnight-forest",
-    "name": "Северный фьорд",
-    "game": "Скандинавский горизонт",
-    "type": "static",
-    "assetKey": "midnight-forest",
-    "previewUrl": "./assets/backgrounds/midnight-forest.jpg",
-    "fullUrl": "./assets/backgrounds/midnight-forest.jpg",
-    "pointsShopUrl": "https://store.steampowered.com/points/shop/c/backgrounds",
-    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=mountain+night",
-    "pricePoints": 500,
-    "dominantColor": "#334d66",
-    "tags": ["лес", "горы", "ночь", "озеро", "синий"]
-  },
-  {
-    "id": "obsidian-citadel",
-    "name": "Обсидиановая цитадель",
-    "game": "Тёмные хроники",
-    "type": "animated",
-    "assetKey": "obsidian-citadel",
-    "previewUrl": "./assets/backgrounds/obsidian-citadel.jpg",
-    "fullUrl": "./assets/backgrounds/obsidian-citadel.jpg",
-    "pointsShopUrl": "https://store.steampowered.com/points/shop/c/backgrounds",
-    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=citadel",
-    "pricePoints": 2000,
-    "dominantColor": "#2c3245",
-    "tags": ["замок", "луна", "готика", "тёмный", "фэнтези"]
-  },
-  {
-    "id": "emerald-cavern",
-    "name": "Биолюминесцентный грот",
-    "game": "Глубины архипелага",
-    "type": "animated",
-    "assetKey": "emerald-cavern",
-    "previewUrl": "./assets/backgrounds/emerald-cavern.jpg",
-    "fullUrl": "./assets/backgrounds/emerald-cavern.jpg",
-    "pointsShopUrl": "https://store.steampowered.com/points/shop/c/backgrounds",
-    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=cavern",
-    "pricePoints": 2000,
-    "dominantColor": "#1b6b6c",
-    "tags": ["пещера", "бирюзовый", "вода", "изумруд"]
-  },
-  {
-    "id": "amber-desert",
-    "name": "Сумеречные дюны",
-    "game": "Эхо монолитов",
-    "type": "static",
-    "assetKey": "amber-desert",
-    "previewUrl": "./assets/backgrounds/amber-desert.jpg",
-    "fullUrl": "./assets/backgrounds/amber-desert.jpg",
-    "pointsShopUrl": "https://store.steampowered.com/points/shop/c/backgrounds",
-    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=desert+dusk",
-    "pricePoints": 500,
-    "dominantColor": "#6a4c36",
-    "tags": ["пустыня", "закат", "арки", "бронза", "руины"]
-  },
-  {
-    "id": "black-hole-horizon",
-    "name": "Горизонт событий",
-    "game": "Steam Space Collection",
-    "type": "animated",
-    "assetKey": "deep-orbit",
-    "previewUrl": "./assets/backgrounds/deep-orbit.jpg",
-    "fullUrl": "./assets/backgrounds/deep-orbit.jpg",
-    "pointsShopUrl": "https://store.steampowered.com/points/shop/c/backgrounds",
-    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=black+hole",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/86583104933b306d609eaa899433f76a4c139119.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/931ccccf84db553f8f87a2dd01e1578839ba7457.webm",
+    "videoUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/931ccccf84db553f8f87a2dd01e1578839ba7457.webm",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1263950/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Ink",
     "pricePoints": 2000,
     "dominantColor": "#1b2838",
-    "tags": ["чёрная дыра", "космос", "тёмный", "минимализм"]
+    "tags": [
+      "анимированный",
+      "steam points shop",
+      "app:1263950"
+    ]
   },
   {
-    "id": "night-city-rain",
-    "name": "Дождливый мегаполис",
+    "id": "steam-1263950-78953",
+    "name": "Portrait",
+    "game": "Steam Points Shop",
+    "type": "static",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/45697729e1f38f963d1f244e9bc21b4402e479dc.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/45697729e1f38f963d1f244e9bc21b4402e479dc.jpg",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1263950/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Portrait",
+    "pricePoints": 500,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "steam points shop",
+      "app:1263950"
+    ]
+  },
+  {
+    "id": "steam-1263950-80044",
+    "name": "Matriochki",
+    "game": "Steam Points Shop",
+    "type": "animated",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/dae90c3ab092e7796db92095b47609b7ab307f50.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/5eacdd65ba44e3591c9831bc096d66ad4fe7be60.webm",
+    "videoUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/5eacdd65ba44e3591c9831bc096d66ad4fe7be60.webm",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1263950/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Matriochki",
+    "pricePoints": 2000,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "анимированный",
+      "steam points shop",
+      "app:1263950"
+    ]
+  },
+  {
+    "id": "steam-1263950-78952",
+    "name": "Against All Odds",
+    "game": "Steam Points Shop",
+    "type": "static",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/6435b6b4474dcbc990237c91c45f8d90868948c4.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/6435b6b4474dcbc990237c91c45f8d90868948c4.jpg",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1263950/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Against%20All%20Odds",
+    "pricePoints": 500,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "steam points shop",
+      "app:1263950"
+    ]
+  },
+  {
+    "id": "steam-1263950-80042",
+    "name": "Jelly",
+    "game": "Steam Points Shop",
+    "type": "animated",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/d7d28a52bd829aeee6989e58c3214e6c1cdbc5e3.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/cba7f6ad5a2a96638ff91e5900e17fa671d0385e.webm",
+    "videoUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/cba7f6ad5a2a96638ff91e5900e17fa671d0385e.webm",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1263950/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Jelly",
+    "pricePoints": 2000,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "анимированный",
+      "steam points shop",
+      "app:1263950"
+    ]
+  },
+  {
+    "id": "steam-1263950-78951",
+    "name": "Cabin Lake",
+    "game": "Steam Points Shop",
+    "type": "static",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/9aea5f2f726e050d2df2f0eb531d90b497790c46.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/9aea5f2f726e050d2df2f0eb531d90b497790c46.jpg",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1263950/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Cabin%20Lake",
+    "pricePoints": 500,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "steam points shop",
+      "app:1263950"
+    ]
+  },
+  {
+    "id": "steam-1263950-80038",
+    "name": "Chess",
+    "game": "Steam Points Shop",
+    "type": "animated",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/e969d04ad5bc24ad3c2f71edb213140b66a0bb51.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/3943c0a569b5f095ada7983a1eb8c012ee5b8f60.webm",
+    "videoUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/3943c0a569b5f095ada7983a1eb8c012ee5b8f60.webm",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1263950/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Chess",
+    "pricePoints": 2000,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "анимированный",
+      "steam points shop",
+      "app:1263950"
+    ]
+  },
+  {
+    "id": "steam-1091500-102614",
+    "name": "Street Brawler",
+    "game": "Cyberpunk 2077",
+    "type": "static",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/fc707d1e3a4c2b2b4233fbe71d3938202c891b15.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/fc707d1e3a4c2b2b4233fbe71d3938202c891b15.jpg",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1091500/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Street%20Brawler",
+    "pricePoints": 500,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "cyberpunk 2077",
+      "app:1091500"
+    ]
+  },
+  {
+    "id": "steam-1263950-80036",
+    "name": "Car",
+    "game": "Steam Points Shop",
+    "type": "animated",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/4178417cb716b1b4249b74295e1007c1304f92a5.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/1127f03c832f3ee0b2a51265e385828e2d910686.webm",
+    "videoUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/1127f03c832f3ee0b2a51265e385828e2d910686.webm",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1263950/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Car",
+    "pricePoints": 2000,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "анимированный",
+      "steam points shop",
+      "app:1263950"
+    ]
+  },
+  {
+    "id": "steam-1091500-102613",
+    "name": "Slice and Dice",
+    "game": "Cyberpunk 2077",
+    "type": "static",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/cea6c8726b85ae018a3790aed9a9961bf4a462f1.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/cea6c8726b85ae018a3790aed9a9961bf4a462f1.jpg",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1091500/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Slice%20and%20Dice",
+    "pricePoints": 500,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "cyberpunk 2077",
+      "app:1091500"
+    ]
+  },
+  {
+    "id": "steam-1263950-78955",
+    "name": "Bunnies",
+    "game": "Steam Points Shop",
+    "type": "animated",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/dcf2c40b70b3af575dc00ecb08768e7b1a369e1b.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/8640b3b89faac7bb99ffb0071b03098523e2b5f0.webm",
+    "videoUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/8640b3b89faac7bb99ffb0071b03098523e2b5f0.webm",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1263950/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Bunnies",
+    "pricePoints": 2000,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "анимированный",
+      "steam points shop",
+      "app:1263950"
+    ]
+  },
+  {
+    "id": "steam-1091500-102612",
+    "name": "Scattershot",
+    "game": "Cyberpunk 2077",
+    "type": "static",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/2454b3ce64bf678c0ab760af102ad3215d857477.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/2454b3ce64bf678c0ab760af102ad3215d857477.jpg",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1091500/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Scattershot",
+    "pricePoints": 500,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "cyberpunk 2077",
+      "app:1091500"
+    ]
+  },
+  {
+    "id": "steam-1263950-78814",
+    "name": "Relaxing Lamps",
+    "game": "Steam Points Shop",
+    "type": "animated",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/cdc055e78db8b3aa747abd1681f567b5ca783d6f.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/bf4e74b60ae2602d2d1535fda32a0ffaa492f3be.webm",
+    "videoUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/bf4e74b60ae2602d2d1535fda32a0ffaa492f3be.webm",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1263950/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Relaxing%20Lamps",
+    "pricePoints": 2000,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "анимированный",
+      "steam points shop",
+      "app:1263950"
+    ]
+  },
+  {
+    "id": "steam-1091500-102611",
+    "name": "Long Distance Shot",
+    "game": "Cyberpunk 2077",
+    "type": "static",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/744d45e47ffdfc0f9e11ad88c7e673a5d8a9de68.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/744d45e47ffdfc0f9e11ad88c7e673a5d8a9de68.jpg",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1091500/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Long%20Distance%20Shot",
+    "pricePoints": 500,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "cyberpunk 2077",
+      "app:1091500"
+    ]
+  },
+  {
+    "id": "steam-1263950-78812",
+    "name": "Marbles",
+    "game": "Steam Points Shop",
+    "type": "animated",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/db972f490d81c837345909fb73f569107cfcd996.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/f5a81e23cd49ad90be88d31c136e9fed35e9aa6a.webm",
+    "videoUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/f5a81e23cd49ad90be88d31c136e9fed35e9aa6a.webm",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1263950/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Marbles",
+    "pricePoints": 2000,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "анимированный",
+      "steam points shop",
+      "app:1263950"
+    ]
+  },
+  {
+    "id": "steam-1091500-102610",
+    "name": "Killer Smile",
+    "game": "Cyberpunk 2077",
+    "type": "static",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/11823d909ea152f7623bf8543310c9345d77e3b8.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/11823d909ea152f7623bf8543310c9345d77e3b8.jpg",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1091500/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Killer%20Smile",
+    "pricePoints": 500,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "cyberpunk 2077",
+      "app:1091500"
+    ]
+  },
+  {
+    "id": "steam-1263950-78811",
+    "name": "Deep Sea",
+    "game": "Steam Points Shop",
+    "type": "animated",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/024b334636057e05ae94f889985015f0679149bc.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/6c0a7998c55d09d6c69677a5b7c7002125d66024.webm",
+    "videoUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/6c0a7998c55d09d6c69677a5b7c7002125d66024.webm",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1263950/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Deep%20Sea",
+    "pricePoints": 2000,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "анимированный",
+      "steam points shop",
+      "app:1263950"
+    ]
+  },
+  {
+    "id": "steam-1091500-102609",
+    "name": "Dressed to Kill",
+    "game": "Cyberpunk 2077",
+    "type": "static",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/5b27b121c6ba785c8dc134e2eb01879de27094b3.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/5b27b121c6ba785c8dc134e2eb01879de27094b3.jpg",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1091500/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Dressed%20to%20Kill",
+    "pricePoints": 500,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "cyberpunk 2077",
+      "app:1091500"
+    ]
+  },
+  {
+    "id": "steam-1263950-78810",
+    "name": "Black Hole",
+    "game": "Steam Points Shop",
+    "type": "animated",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/da538bac62ee5e233cd82bb75b0d3c47ba0cdc03.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/4d466f77edf3265a253fba79d47bc91a37e34920.webm",
+    "videoUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/4d466f77edf3265a253fba79d47bc91a37e34920.webm",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1263950/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Black%20Hole",
+    "pricePoints": 2000,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "анимированный",
+      "steam points shop",
+      "app:1263950"
+    ]
+  },
+  {
+    "id": "steam-1245620-158860",
+    "name": "Stormhill",
+    "game": "ELDEN RING",
+    "type": "static",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1245620/1b96e605840427ac81404fb0186b726f4bd58ebb.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1245620/1b96e605840427ac81404fb0186b726f4bd58ebb.jpg",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1245620/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Stormhill",
+    "pricePoints": 500,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "elden ring",
+      "app:1245620"
+    ]
+  },
+  {
+    "id": "steam-1263950-78809",
+    "name": "Bedroom Scene",
+    "game": "Steam Points Shop",
+    "type": "animated",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/33efa73e582993f87e544d4774e53424ddcb14fe.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/9394e4bf0c98d266e30520853a74c084e12293e0.webm",
+    "videoUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1263950/9394e4bf0c98d266e30520853a74c084e12293e0.webm",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1263950/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Bedroom%20Scene",
+    "pricePoints": 2000,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "анимированный",
+      "steam points shop",
+      "app:1263950"
+    ]
+  },
+  {
+    "id": "steam-1245620-158856",
+    "name": "Blaidd the Half-Wolf",
+    "game": "ELDEN RING",
+    "type": "static",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1245620/ba204549e3f4dd4346e4f57a5fc983628b63f3a4.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1245620/ba204549e3f4dd4346e4f57a5fc983628b63f3a4.jpg",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1245620/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Blaidd%20the%20Half-Wolf",
+    "pricePoints": 500,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "elden ring",
+      "app:1245620"
+    ]
+  },
+  {
+    "id": "steam-1091500-121148",
+    "name": "Consumerism",
     "game": "Cyberpunk 2077",
     "type": "animated",
-    "assetKey": "obsidian-citadel",
-    "previewUrl": "./assets/backgrounds/obsidian-citadel.jpg",
-    "fullUrl": "./assets/backgrounds/obsidian-citadel.jpg",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/2f2692d068cb37afb353e8577b2c039da9fe7944.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/994eb96bd85c1204e49f38da6e8e90180bdb93c4.webm",
+    "videoUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/994eb96bd85c1204e49f38da6e8e90180bdb93c4.webm",
     "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1091500/cluster/3",
-    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=cyberpunk+night",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Consumerism",
     "pricePoints": 2000,
-    "dominantColor": "#1e3a5f",
-    "tags": ["город", "дождь", "ночь", "киберпанк"]
+    "dominantColor": "#1b2838",
+    "tags": [
+      "анимированный",
+      "cyberpunk 2077",
+      "app:1091500"
+    ]
   },
   {
-    "id": "winter-peaks",
-    "name": "Хребты заката",
-    "game": "Firewatch",
+    "id": "steam-1245620-158859",
+    "name": "Liurnia of the Lakes",
+    "game": "ELDEN RING",
     "type": "static",
-    "assetKey": "amber-desert",
-    "previewUrl": "./assets/backgrounds/amber-desert.jpg",
-    "fullUrl": "./assets/backgrounds/amber-desert.jpg",
-    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/383870/cluster/3",
-    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=firewatch",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1245620/c5dc19ce1cd275d49410db89540344fb70030767.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1245620/c5dc19ce1cd275d49410db89540344fb70030767.jpg",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1245620/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Liurnia%20of%20the%20Lakes",
     "pricePoints": 500,
-    "dominantColor": "#7c4a32",
-    "tags": ["горы", "лес", "оранжевый", "атмосфера"]
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "elden ring",
+      "app:1245620"
+    ]
   },
   {
-    "id": "void-eclipse",
-    "name": "Солнечное затмение",
-    "game": "Dark Souls III",
-    "type": "static",
-    "assetKey": "obsidian-citadel",
-    "previewUrl": "./assets/backgrounds/obsidian-citadel.jpg",
-    "fullUrl": "./assets/backgrounds/obsidian-citadel.jpg",
-    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/374320/cluster/3",
-    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=eclipse",
-    "pricePoints": 500,
-    "dominantColor": "#27272f",
-    "tags": ["затмение", "чёрный", "минимализм", "фэнтези"]
-  },
-  {
-    "id": "aurora-lake",
-    "name": "Северное сияние",
-    "game": "The Long Dark",
+    "id": "steam-1091500-121150",
+    "name": "Rogue AI",
+    "game": "Cyberpunk 2077",
     "type": "animated",
-    "assetKey": "emerald-cavern",
-    "previewUrl": "./assets/backgrounds/emerald-cavern.jpg",
-    "fullUrl": "./assets/backgrounds/emerald-cavern.jpg",
-    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/305620/cluster/3",
-    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=aurora",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/4ab21a6c318ce3e8f63757cb2481ef54888e3a5c.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/75b1a9153e13599d66d16853be815a6f1fffaeeb.webm",
+    "videoUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/75b1a9153e13599d66d16853be815a6f1fffaeeb.webm",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1091500/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Rogue%20AI",
     "pricePoints": 2000,
-    "dominantColor": "#1d5d63",
-    "tags": ["сияние", "ночь", "бирюзовый", "зима"]
+    "dominantColor": "#1b2838",
+    "tags": [
+      "анимированный",
+      "cyberpunk 2077",
+      "app:1091500"
+    ]
   },
   {
-    "id": "midnight-pine",
-    "name": "Туманный лес",
-    "game": "Hollow Knight",
+    "id": "steam-1245620-158858",
+    "name": "Mt. Gelmir",
+    "game": "ELDEN RING",
     "type": "static",
-    "assetKey": "midnight-forest",
-    "previewUrl": "./assets/backgrounds/midnight-forest.jpg",
-    "fullUrl": "./assets/backgrounds/midnight-forest.jpg",
-    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/367520/cluster/3",
-    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=hollow+knight",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1245620/7057d6de4354bb3e4f17e5040131c6959ac2ebc8.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1245620/7057d6de4354bb3e4f17e5040131c6959ac2ebc8.jpg",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1245620/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Mt.%20Gelmir",
     "pricePoints": 500,
-    "dominantColor": "#233548",
-    "tags": ["туман", "лес", "синий", "тёмный"]
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "elden ring",
+      "app:1245620"
+    ]
   },
   {
-    "id": "nebula-drift",
-    "name": "Туманность Андромеды",
-    "game": "No Man's Sky",
+    "id": "steam-1091500-121149",
+    "name": "Cyberpsychosis",
+    "game": "Cyberpunk 2077",
     "type": "animated",
-    "assetKey": "deep-orbit",
-    "previewUrl": "./assets/backgrounds/deep-orbit.jpg",
-    "fullUrl": "./assets/backgrounds/deep-orbit.jpg",
-    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/275850/cluster/3",
-    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=nebula",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/db76d224cafa8d8ae6c5d3a8b94e7dafddf7c764.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/4dcf2fa33efef71e8705d2a061af1cf7156574a4.webm",
+    "videoUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/1091500/4dcf2fa33efef71e8705d2a061af1cf7156574a4.webm",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/1091500/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Cyberpsychosis",
     "pricePoints": 2000,
-    "dominantColor": "#1f476b",
-    "tags": ["космос", "звёзды", "синий", "анимированный"]
+    "dominantColor": "#1b2838",
+    "tags": [
+      "анимированный",
+      "cyberpunk 2077",
+      "app:1091500"
+    ]
+  },
+  {
+    "id": "steam-570-1111",
+    "name": "Vengeful Spirit",
+    "game": "Dota 2",
+    "type": "static",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/570/51c2cf9ddfe8a170b458fc37ff55b083f6a5ec6c.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/570/51c2cf9ddfe8a170b458fc37ff55b083f6a5ec6c.jpg",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/570/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Vengeful%20Spirit",
+    "pricePoints": 500,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "dota 2",
+      "app:570"
+    ]
+  },
+  {
+    "id": "steam-570-79782",
+    "name": "Starry Night",
+    "game": "Dota 2",
+    "type": "animated",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/570/f63da4d6ef68e93e799ca1d67f6d345f0aa124bd.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/570/982491acceb6c9dde0d5e49dab1e7540c5faa1de.webm",
+    "videoUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/570/982491acceb6c9dde0d5e49dab1e7540c5faa1de.webm",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/570/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Starry%20Night",
+    "pricePoints": 2000,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "анимированный",
+      "dota 2",
+      "app:570"
+    ]
+  },
+  {
+    "id": "steam-570-1109",
+    "name": "Tidehunter",
+    "game": "Dota 2",
+    "type": "static",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/570/963a6db792095e02987a5bf885c705f037f99274.png",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/570/963a6db792095e02987a5bf885c705f037f99274.png",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/570/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Tidehunter",
+    "pricePoints": 500,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "dota 2",
+      "app:570"
+    ]
+  },
+  {
+    "id": "steam-570-1106",
+    "name": "Dragon",
+    "game": "Dota 2",
+    "type": "static",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/570/c73f8743583c27c6510466683df68cdce8cfe3ed.png",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/570/c73f8743583c27c6510466683df68cdce8cfe3ed.png",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/570/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Dragon",
+    "pricePoints": 500,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "dota 2",
+      "app:570"
+    ]
+  },
+  {
+    "id": "steam-570-1105",
+    "name": "Crystal Maiden & Lina",
+    "game": "Dota 2",
+    "type": "static",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/570/0ff7a6cf3e3978e9c63a596115b7f7b1b5c05a9b.png",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/570/0ff7a6cf3e3978e9c63a596115b7f7b1b5c05a9b.png",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/570/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Crystal%20Maiden%20%26%20Lina",
+    "pricePoints": 500,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "dota 2",
+      "app:570"
+    ]
+  },
+  {
+    "id": "steam-570-1103",
+    "name": "Dota Ancients",
+    "game": "Dota 2",
+    "type": "static",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/570/849332de33c9feb608ee04ed918a9a56e08a87b5.png",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/570/849332de33c9feb608ee04ed918a9a56e08a87b5.png",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/570/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Dota%20Ancients",
+    "pricePoints": 500,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "dota 2",
+      "app:570"
+    ]
+  },
+  {
+    "id": "steam-730-1063",
+    "name": "B",
+    "game": "Counter-Strike 2",
+    "type": "static",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/730/78f07ec9891b321f1d8cd0c8171983b96f96c6ec.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/730/78f07ec9891b321f1d8cd0c8171983b96f96c6ec.jpg",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/730/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=B",
+    "pricePoints": 500,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "counter-strike 2",
+      "app:730"
+    ]
+  },
+  {
+    "id": "steam-730-1062",
+    "name": "Camo",
+    "game": "Counter-Strike 2",
+    "type": "static",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/730/955e56085e78606ce8b56d7d912e2cd738af4215.png",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/730/955e56085e78606ce8b56d7d912e2cd738af4215.png",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/730/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Camo",
+    "pricePoints": 500,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "counter-strike 2",
+      "app:730"
+    ]
+  },
+  {
+    "id": "steam-730-1060",
+    "name": "Holding Pattern",
+    "game": "Counter-Strike 2",
+    "type": "static",
+    "previewUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/730/afc0ee6b14f1dd99e8407eaa963edc184ef16e67.jpg",
+    "fullUrl": "https://shared.akamai.steamstatic.com/community_assets/images/items/730/afc0ee6b14f1dd99e8407eaa963edc184ef16e67.jpg",
+    "pointsShopUrl": "https://store.steampowered.com/points/shop/app/730/cluster/3",
+    "marketUrl": "https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=Holding%20Pattern",
+    "pricePoints": 500,
+    "dominantColor": "#1b2838",
+    "tags": [
+      "статичный",
+      "counter-strike 2",
+      "app:730"
+    ]
   }
 ]

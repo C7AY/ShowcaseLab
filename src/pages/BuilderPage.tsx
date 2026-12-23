@@ -76,12 +76,17 @@ interface BuilderPageProps {
 
 function createInitialBackground(): BackgroundState {
   const first = STEAM_BACKGROUNDS[0];
+  const videoUrl =
+    first.videoUrl ||
+    (first.type === 'animated' && /\.(webm|mp4|mov)(\?|#|$)/i.test(first.fullUrl)
+      ? first.fullUrl
+      : undefined);
   return {
     sourceType: 'db',
     dbId: first.id,
-    url: first.imageUrl,
+    url: videoUrl || first.imageUrl,
     name: first.name,
-    isVideo: false,
+    isVideo: Boolean(videoUrl),
     naturalWidth: 1920,
     naturalHeight: 1080,
   };
@@ -185,8 +190,8 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
 
   const [activeTab, setActiveTab] = useState<StudioToolTab>('background');
   const [showMaskOverlay, setShowMaskOverlay] = useState(true);
-  const [showSteamProfileOverlay, setShowSteamProfileOverlay] = useState(false);
-  const [viewMode, setViewMode] = useState<CanvasViewMode>('focus');
+  const [showSteamProfileOverlay, setShowSteamProfileOverlay] = useState(true);
+  const [viewMode, setViewMode] = useState<CanvasViewMode>('full');
   const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
 
   const [draftReady, setDraftReady] = useState(false);
@@ -421,11 +426,16 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
   const handleSelectDbBackground = (
     item: SteamBackgroundItem & { videoUrl?: string }
   ) => {
-    const isVideo = Boolean(item.videoUrl);
+    const videoUrl =
+      item.videoUrl ||
+      (item.type === 'animated' && /\.(webm|mp4|mov)(\?|#|$)/i.test(item.fullUrl)
+        ? item.fullUrl
+        : undefined);
+    const isVideo = Boolean(videoUrl);
     setBackground({
       sourceType: 'db',
       dbId: item.id,
-      url: item.videoUrl || item.imageUrl,
+      url: videoUrl || item.imageUrl,
       name: item.name,
       isVideo,
       naturalWidth: 1920,
@@ -1079,31 +1089,72 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
             </div>
           )}
 
-          {/* Centered Capsule Mode Tabs */}
-          <div
-            role="tablist"
-            aria-label="Режимы витрин Steam"
-            className="flex flex-wrap items-center justify-center gap-1 rounded-full border border-white/[0.08] bg-[#0d0d0f] p-1"
-          >
-            {SHOWCASE_MODES.map((m) => {
-              const isActive = mode === m.id;
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  onClick={() => setMode(m.id)}
-                  className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    isActive
-                      ? 'bg-white text-[#0d0d0f] font-semibold shadow-sm'
-                      : 'text-[#a1a1aa] hover:text-white'
-                  }`}
-                >
-                  {m.label}
-                </button>
-              );
-            })}
+          {/* Centered Capsule Mode Tabs + Quick Steam Alignment Toggles */}
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <div
+              role="tablist"
+              aria-label="Режимы витрин Steam"
+              className="flex flex-wrap items-center justify-center gap-1 rounded-full border border-white/[0.08] bg-[#0d0d0f] p-1"
+            >
+              {SHOWCASE_MODES.map((m) => {
+                const isActive = mode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    onClick={() => setMode(m.id)}
+                    className={`rounded-full px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      isActive
+                        ? 'bg-white text-[#0d0d0f] font-semibold shadow-sm'
+                        : 'text-[#a1a1aa] hover:text-white'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-1 rounded-full border border-white/[0.08] bg-[#0d0d0f] p-1">
+              <button
+                type="button"
+                onClick={() => setViewMode((v) => (v === 'full' ? 'focus' : 'full'))}
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  viewMode === 'full'
+                    ? 'bg-white/15 text-white'
+                    : 'text-[#a1a1aa] hover:text-white'
+                }`}
+                title="Переключить между полным фоном 1920px и фокусом на слотах"
+              >
+                {viewMode === 'full' ? (
+                  <Maximize2 className="h-3 w-3" />
+                ) : (
+                  <Minimize2 className="h-3 w-3" />
+                )}
+                <span>{viewMode === 'full' ? 'Весь фон' : 'Фокус'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSteamProfileOverlay((v) => {
+                    const next = !v;
+                    if (next) setViewMode('full');
+                    return next;
+                  });
+                }}
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  showSteamProfileOverlay
+                    ? 'bg-white/15 text-white'
+                    : 'text-[#a1a1aa] hover:text-white'
+                }`}
+                title="Показать разметку профиля Steam поверх фона 1920px"
+              >
+                <LayoutGrid className="h-3 w-3" />
+                <span>Профиль</span>
+              </button>
+            </div>
           </div>
 
           {/* Export progress bar */}

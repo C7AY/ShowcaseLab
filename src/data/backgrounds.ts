@@ -1,8 +1,3 @@
-import bgAmberDesert from '../assets/images/bg_amber_desert_1797988209554.jpg';
-import bgDeepOrbit from '../assets/images/bg_deep_orbit_1797988207332.jpg';
-import bgEmeraldCavern from '../assets/images/bg_emerald_cavern_1797988208236.jpg';
-import bgMidnightForest from '../assets/images/bg_midnight_forest_1797988206960.jpg';
-import bgObsidianCitadel from '../assets/images/bg_obsidian_citadel_1797988206887.jpg';
 import rawBackgrounds from './backgrounds.json';
 
 export type BackgroundMediaType = 'static' | 'animated';
@@ -12,33 +7,29 @@ export interface SteamBackgroundItem {
   name: string;
   game: string;
   type: BackgroundMediaType;
+  /** High-resolution static JPG/PNG poster URL directly from Steam CDN (CORS *) */
   previewUrl: string;
+  /** Full asset URL: .webm/.mp4 for animated backgrounds, static JPG/PNG otherwise */
   fullUrl: string;
+  /** Direct Steam CDN video URL when type === 'animated' */
+  videoUrl?: string;
   pointsShopUrl: string;
   marketUrl: string;
   pricePoints: number;
   dominantColor: string;
   tags: string[];
-  /** Guaranteed bundled local image URL so GitHub Pages never shows broken images */
+  /** Always points to a static Steam CDN image URL so <img> previews never break */
   imageUrl: string;
 }
-
-const ASSET_MAP: Record<string, string> = {
-  'deep-orbit': bgDeepOrbit,
-  'midnight-forest': bgMidnightForest,
-  'obsidian-citadel': bgObsidianCitadel,
-  'emerald-cavern': bgEmeraldCavern,
-  'amber-desert': bgAmberDesert,
-};
 
 interface RawBgEntry {
   id: string;
   name: string;
   game: string;
   type?: string;
-  assetKey?: string;
   previewUrl: string;
   fullUrl: string;
+  videoUrl?: string;
   pointsShopUrl: string;
   marketUrl: string;
   pricePoints?: number;
@@ -48,23 +39,27 @@ interface RawBgEntry {
 
 export const STEAM_BACKGROUNDS: SteamBackgroundItem[] = (
   rawBackgrounds as RawBgEntry[]
-).map((item) => {
-  const localAsset = item.assetKey ? ASSET_MAP[item.assetKey] : undefined;
-  const isRemoteFull = /^https?:\/\//i.test(item.fullUrl);
-  const resolved = localAsset ?? (isRemoteFull ? item.fullUrl : bgDeepOrbit);
+)
+  .filter((item) => Boolean(item.previewUrl && item.fullUrl))
+  .map((item) => {
+    const isAnimated = item.type === 'animated' || Boolean(item.videoUrl);
+    const staticPoster = item.previewUrl;
+    const videoUrl =
+      item.videoUrl || (/\.(webm|mp4|mov)(\?|#|$)/i.test(item.fullUrl) ? item.fullUrl : undefined);
 
-  return {
-    id: item.id,
-    name: item.name,
-    game: item.game,
-    type: item.type === 'animated' ? 'animated' : 'static',
-    previewUrl: item.previewUrl,
-    fullUrl: item.fullUrl,
-    pointsShopUrl: item.pointsShopUrl,
-    marketUrl: item.marketUrl,
-    pricePoints: typeof item.pricePoints === 'number' ? item.pricePoints : 500,
-    dominantColor: item.dominantColor ?? '#1b2838',
-    tags: item.tags ?? [],
-    imageUrl: resolved,
-  };
-});
+    return {
+      id: item.id,
+      name: item.name,
+      game: item.game,
+      type: isAnimated ? 'animated' : 'static',
+      previewUrl: staticPoster,
+      fullUrl: isAnimated ? videoUrl || item.fullUrl : staticPoster,
+      videoUrl,
+      pointsShopUrl: item.pointsShopUrl,
+      marketUrl: item.marketUrl,
+      pricePoints: typeof item.pricePoints === 'number' ? item.pricePoints : isAnimated ? 2000 : 500,
+      dominantColor: item.dominantColor ?? '#1b2838',
+      tags: item.tags ?? [],
+      imageUrl: staticPoster,
+    };
+  });

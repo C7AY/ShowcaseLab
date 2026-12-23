@@ -229,9 +229,14 @@ export function AvatarMakerPage() {
 
   // Load default starter background image
   useEffect(() => {
+    const first = STEAM_BACKGROUNDS[0];
+    if (!first) return;
     const img = new window.Image();
+    if (/^https?:\/\//i.test(first.imageUrl)) {
+      img.crossOrigin = 'anonymous';
+    }
     img.onload = () => setSourceImg(img);
-    img.src = STEAM_BACKGROUNDS[0].imageUrl;
+    img.src = first.imageUrl;
   }, []);
 
   // Animate preview if an animated GIF was uploaded
@@ -584,7 +589,7 @@ export function AvatarMakerPage() {
             </button>
 
             <div className="grid grid-cols-5 gap-1.5">
-              {STEAM_BACKGROUNDS.map((bg) => (
+              {STEAM_BACKGROUNDS.slice(0, 10).map((bg) => (
                 <button
                   key={bg.id}
                   type="button"
@@ -595,6 +600,8 @@ export function AvatarMakerPage() {
                   <img
                     src={bg.imageUrl}
                     alt={bg.name}
+                    referrerPolicy="no-referrer"
+                    loading="lazy"
                     className="h-full w-full object-cover"
                   />
                 </button>

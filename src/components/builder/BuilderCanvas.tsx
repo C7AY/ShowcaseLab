@@ -1519,61 +1519,92 @@ export function BuilderCanvas({
             listening={false}
             visible={showSteamProfileOverlay}
           >
+            {/* Centered 976px profile header + body backdrop matching real Steam */}
+            <Rect
+              x={STEAM_GRID.SHOWCASE_X - 20}
+              y={0}
+              width={976}
+              height={224}
+              fill="rgba(16, 20, 26, 0.72)"
+            />
+            <Rect
+              x={STEAM_GRID.SHOWCASE_X - 20}
+              y={224}
+              width={976}
+              height={Math.max(560, worldHeight - 224)}
+              fill="rgba(10, 12, 16, 0.42)"
+            />
+            {/* Showcase title bar above cutouts */}
+            <Rect
+              x={STEAM_GRID.SHOWCASE_X - 8}
+              y={STEAM_GRID.SHOWCASE_Y - 36}
+              width={STEAM_GRID.SHOWCASE_WIDTH + 16}
+              height={32}
+              fill="rgba(0, 0, 0, 0.55)"
+              cornerRadius={3}
+            />
+            <KonvaText
+              x={STEAM_GRID.SHOWCASE_X + 6}
+              y={STEAM_GRID.SHOWCASE_Y - 28}
+              text="Витрина иллюстраций"
+              fontSize={16}
+              fill="rgba(255,255,255,0.85)"
+            />
             {/* Avatar frame */}
             <Rect
               x={STEAM_GRID.AVATAR_X}
               y={STEAM_GRID.AVATAR_Y}
               width={STEAM_GRID.AVATAR_SIZE}
               height={STEAM_GRID.AVATAR_SIZE}
-              fill="rgba(11, 14, 20, 0.55)"
-              stroke="rgba(255, 255, 255, 0.45)"
+              fill="rgba(11, 14, 20, 0.65)"
+              stroke="rgba(102, 192, 244, 0.65)"
               strokeWidth={2}
-              cornerRadius={6}
+              cornerRadius={4}
             />
             <KonvaText
               x={STEAM_GRID.AVATAR_X + 12}
-              y={STEAM_GRID.AVATAR_Y + 78}
+              y={STEAM_GRID.AVATAR_Y + 72}
               width={STEAM_GRID.AVATAR_SIZE - 24}
               align="center"
-              text="AVATAR\n184×184"
+              text={'AVATAR\n184×184'}
               fontSize={18}
               fontFamily='"JetBrains Mono", monospace'
-              fill="rgba(255,255,255,0.75)"
+              fill="rgba(255,255,255,0.78)"
             />
             {/* Profile Name & Level */}
             <KonvaText
               x={STEAM_GRID.AVATAR_X + STEAM_GRID.AVATAR_SIZE + 28}
               y={STEAM_GRID.AVATAR_Y + 26}
-              text="steamprofile"
+              text="SteamCraft"
               fontSize={36}
               fontStyle="bold"
-              fill="rgba(255,255,255,0.9)"
+              fill="rgba(255,255,255,0.92)"
             />
             <KonvaText
               x={1160}
               y={STEAM_GRID.AVATAR_Y + 28}
               text="Level 100"
               fontSize={28}
-              fill="rgba(255,255,255,0.85)"
+              fill="rgba(255,255,255,0.88)"
             />
             {/* Right Steam sidebar (Currently Offline, Games, Inventory...) */}
             <Rect
-              x={STEAM_GRID.SHOWCASE_X + STEAM_GRID.SHOWCASE_WIDTH + 18}
-              y={STEAM_GRID.SHOWCASE_Y}
+              x={STEAM_GRID.SHOWCASE_X + STEAM_GRID.SHOWCASE_WIDTH + 20}
+              y={STEAM_GRID.SHOWCASE_Y - 36}
               width={276}
-              height={540}
-              fill="rgba(11, 14, 20, 0.62)"
-              stroke="rgba(255,255,255,0.22)"
+              height={576}
+              fill="rgba(11, 14, 20, 0.68)"
+              stroke="rgba(255,255,255,0.16)"
               strokeWidth={1.5}
-              cornerRadius={6}
+              cornerRadius={4}
             />
             <KonvaText
-              x={STEAM_GRID.SHOWCASE_X + STEAM_GRID.SHOWCASE_WIDTH + 38}
-              y={STEAM_GRID.SHOWCASE_Y + 24}
-              text={'Currently Offline\n\nGames\nInventory\nScreenshots\nVideos\nWorkshop Items\nReviews\nGuides\nArtwork'}
+              x={STEAM_GRID.SHOWCASE_X + STEAM_GRID.SHOWCASE_WIDTH + 40}
+              y={STEAM_GRID.SHOWCASE_Y - 12}
+              text={'В сети\n\nИгры  146\nИнвентарь  412\nСкриншоты  64\nВидео  4\nМастерская  7\nРуководства  3\nИллюстрации  18'}
               fontSize={19}
               lineHeight={1.65}
-              fill="rgba(255,255,255,0.72)"
+              fill="rgba(255,255,255,0.78)"
             />
           </Layer>
 

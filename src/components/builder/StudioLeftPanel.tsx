@@ -195,6 +195,7 @@ export function StudioLeftPanel({
       return [];
     }
   });
+  const [brokenImgIds, setBrokenImgIds] = useState<Record<string, boolean>>({});
 
   const [imgUrlInput, setImgUrlInput] = useState('');
   const [newText, setNewText] = useState('STEAM');
@@ -241,7 +242,10 @@ export function StudioLeftPanel({
   const allCatalogBackgrounds: LiveSteamBackgroundResult[] = [
     ...liveResults,
     ...STEAM_BACKGROUNDS.filter(
-      (localItem) => !liveResults.some((live) => live.fullUrl === localItem.fullUrl)
+      (localItem) =>
+        !liveResults.some(
+          (live) => live.id === localItem.id || live.fullUrl === localItem.fullUrl
+        )
     ),
   ];
 
@@ -595,19 +599,33 @@ export function StudioLeftPanel({
                     }`}
                   >
                     <div className="relative aspect-[4/3] w-full overflow-hidden bg-[#0d0d0f]">
-                      <img
-                        src={item.previewUrl || item.imageUrl}
-                        alt={item.name}
-                        referrerPolicy="no-referrer"
-                        className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
-                      />
-                      <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-black/70 px-1.5 py-0.5 text-[9px] font-semibold text-white">
+                      {brokenImgIds[item.id] ? (
+                        <div className="flex h-full w-full items-center justify-center bg-[#141418] text-[#71717a]">
+                          <ImageIcon className="h-5 w-5" />
+                        </div>
+                      ) : (
+                        <img
+                          src={item.previewUrl || item.imageUrl}
+                          alt={item.name}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setBrokenImgIds((prev) =>
+                              prev[item.id] ? prev : { ...prev, [item.id]: true }
+                            )
+                          }
+                          className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
+                        />
+                      )}
+                      <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-black/75 px-1.5 py-0.5 text-[9px] font-semibold text-white">
                         {item.type === 'animated' ? (
-                          <Play className="h-2.5 w-2.5 fill-white" />
+                          <>
+                            <Play className="h-2.5 w-2.5 fill-white" />
+                            <span>Видео</span>
+                          </>
                         ) : (
                           <ImageIcon className="h-2.5 w-2.5" />
                         )}
-                        {item.isLiveSteam && <span>Steam</span>}
                       </span>
                       <button
                         type="button"
@@ -624,6 +642,11 @@ export function StudioLeftPanel({
                           }`}
                         />
                       </button>
+                      {item.pricePoints > 0 && (
+                        <span className="absolute bottom-1.5 right-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] font-medium tabular-nums text-[#66c0f4]">
+                          {item.pricePoints} очк.
+                        </span>
+                      )}
                     </div>
                     <div className="p-2 space-y-0.5">
                       <p className="text-[11px] font-semibold text-white truncate">
