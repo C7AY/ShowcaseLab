@@ -6,7 +6,7 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
-    base: '/SteamCraft/',
+    base: '/ShowcaseLab/',
     plugins: [
       react(),
       tailwindcss(),
