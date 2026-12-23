@@ -1,0 +1,491 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { BuilderDraft, ImageLayer, TextLayer } from '../../types/builder';
+import {
+  DEFAULT_GROUP_FLAGS,
+  DEFAULT_LAYER_ORDER,
+} from '../../types/studio';
+import {
+  applyGlitchEffect,
+  compositeFrameAcrossSlots,
+  renderLuminanceEffectCanvas,
+} from '../../utils/compositing';
+import {
+  STEAM_GRID,
+  computeBgDisplayHeight,
+  getShowcaseBounds,
+  getShowcaseSlots,
+} from '../../utils/steamGeometry';
+import {
+  drawCharacterImageOnCanvas,
+  drawStyledTextOnCanvas,
+  getCharAnimTransform,
+} from '../../utils/studioEffects';
+
+interface LiveDraftShowcaseProps {
+  draft: BuilderDraft;
+  /** Render only the 184x184 avatar slot if true */
+  avatarOnly?: boolean;
+  /** Optional className applied to canvas wrapper */
+  className?: string;
+}
+
+function loadImg(src: string | null | undefined): Promise<HTMLImageElement | null> {
+  if (!src) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const img = new window.Image();
+    if (/^https?:\/\//i.test(src)) img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => {
+      if (img.crossOrigin) {
+        const fb = new window.Image();
+        fb.onload = () => resolve(fb);
+        fb.onerror = () => resolve(null);
+        fb.src = src;
+        return;
+      }
+      resolve(null);
+    };
+    img.src = src;
+  });
+}
+
+function loadVideo(src: string | null | undefined): HTMLVideoElement | null {
+  if (!src) return null;
+  const v = document.createElement('video');
+  v.src = src;
+  v.muted = true;
+  v.loop = true;
+  v.playsInline = true;
+  if (/^https?:\/\//i.test(src)) v.crossOrigin = 'anonymous';
+  v.play().catch(() => {});
+  return v;
+}
+
+/**
+ * Live animated Steam showcase preview rendered directly from the Builder draft
+ * so pressing "Превью" always displays the exact characters, text animations,
+ * cutout frames with crisp shimmering contours, effects, and glitch settings.
+ */
+export function LiveDraftShowcase({
+  draft,
+  avatarOnly = false,
+  className = '',
+}: LiveDraftShowcaseProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [assetsReady, setAssetsReady] = useState(0);
+
+  const slots = useMemo(
+    () =>
+      avatarOnly
+        ? getShowcaseSlots('avatar', STEAM_GRID.AVATAR_SIZE, 1)
+        : getShowcaseSlots(draft.mode, draft.showcaseHeight, draft.workshopRows),
+    [avatarOnly, draft.mode, draft.showcaseHeight, draft.workshopRows]
+  );
+
+  const bounds = useMemo(() => getShowcaseBounds(slots), [slots]);
+  const bgDispH = useMemo(
+    () => computeBgDisplayHeight(draft.background.naturalWidth, draft.background.naturalHeight),
+    [draft.background.naturalWidth, draft.background.naturalHeight]
+  );
+
+  const mediaRef = useRef<{
+    bgImg: HTMLImageElement | null;
+    bgVideo: HTMLVideoElement | null;
+    frameImg: HTMLImageElement | null;
+    shimmerVideo: HTMLVideoElement | null;
+    fxImg: HTMLImageElement | null;
+    fxVideo: HTMLVideoElement | null;
+    layerImgs: Map<string, HTMLImageElement>;
+  }>({
+    bgImg: null,
+    bgVideo: null,
+    frameImg: null,
+    shimmerVideo: null,
+    fxImg: null,
+    fxVideo: null,
+    layerImgs: new Map(),
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    const prev = mediaRef.current;
+    prev.bgVideo?.pause();
+    prev.shimmerVideo?.pause();
+    prev.fxVideo?.pause();
+
+    const bgVideo = draft.background.isVideo ? loadVideo(draft.background.url) : null;
+    const shimmerVideo =
+      draft.frameSettings?.type === 'animated'
+        ? loadVideo(draft.frameSettings.shimmerUrl)
+        : null;
+    const fxVideo =
+      draft.effectSettings?.isVideo ? loadVideo(draft.effectSettings.assetUrl) : null;
+
+    Promise.all([
+      draft.background.isVideo ? Promise.resolve(null) : loadImg(draft.background.url),
+      loadImg(draft.frameSettings?.assetUrl),
+      draft.effectSettings?.isVideo
+        ? Promise.resolve(null)
+        : loadImg(draft.effectSettings?.assetUrl),
+      Promise.all(
+        draft.layers
+          .filter((l): l is ImageLayer => l.type === 'image' && l.visible)
+          .map(async (l) => [l.id, await loadImg(l.src)] as const)
+      ),
+    ]).then(([bgImg, frameImg, fxImg, imgPairs]) => {
+      if (cancelled) {
+        bgVideo?.pause();
+        shimmerVideo?.pause();
+        fxVideo?.pause();
+        return;
+      }
+      const map = new Map<string, HTMLImageElement>();
+      for (const [id, img] of imgPairs) {
+        if (img) map.set(id, img);
+      }
+      mediaRef.current = {
+        bgImg,
+        bgVideo,
+        frameImg,
+        shimmerVideo,
+        fxImg,
+        fxVideo,
+        layerImgs: map,
+      };
+      setAssetsReady((n) => n + 1);
+    });
+
+    return () => {
+      cancelled = true;
+      bgVideo?.pause();
+      shimmerVideo?.pause();
+      fxVideo?.pause();
+    };
+  }, [
+    draft.background.url,
+    draft.background.isVideo,
+    draft.frameSettings?.assetUrl,
+    draft.frameSettings?.type,
+    draft.frameSettings?.shimmerUrl,
+    draft.effectSettings?.assetUrl,
+    draft.effectSettings?.isVideo,
+    draft.layers,
+  ]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const worldW = Math.max(1, Math.round(bounds.width));
+    const worldH = Math.max(1, Math.round(bounds.height));
+    const dpr = Math.max(1, Math.min(2, Math.round(window.devicePixelRatio || 2)));
+    const renderW = worldW * dpr;
+    const renderH = worldH * dpr;
+    canvas.width = renderW;
+    canvas.height = renderH;
+
+    const outCtx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!outCtx) return;
+    outCtx.imageSmoothingEnabled = true;
+    outCtx.imageSmoothingQuality = 'high';
+
+    const master = document.createElement('canvas');
+    master.width = renderW;
+    master.height = renderH;
+    const mCtx = master.getContext('2d', { willReadFrequently: true });
+    if (mCtx) {
+      mCtx.imageSmoothingEnabled = true;
+      mCtx.imageSmoothingQuality = 'high';
+    }
+
+    const gCanvas = document.createElement('canvas');
+    gCanvas.width = renderW;
+    gCanvas.height = renderH;
+    const gCtx = gCanvas.getContext('2d', { willReadFrequently: true });
+    if (gCtx) {
+      gCtx.imageSmoothingEnabled = true;
+      gCtx.imageSmoothingQuality = 'high';
+    }
+
+    const scratch = document.createElement('canvas');
+    const shimmerBuf = document.createElement('canvas');
+    const fxBuf = document.createElement('canvas');
+    fxBuf.width = renderW;
+    fxBuf.height = renderH;
+    const fxCtx = fxBuf.getContext('2d', { willReadFrequently: true });
+    if (fxCtx) {
+      fxCtx.imageSmoothingEnabled = true;
+      fxCtx.imageSmoothingQuality = 'high';
+    }
+
+    const frameBuf = document.createElement('canvas');
+    frameBuf.width = renderW;
+    frameBuf.height = renderH;
+    const fCtx = frameBuf.getContext('2d', { willReadFrequently: true });
+    if (fCtx) {
+      fCtx.imageSmoothingEnabled = true;
+      fCtx.imageSmoothingQuality = 'high';
+    }
+
+    const layerOrder =
+      draft.layerOrder && draft.layerOrder.length === 4
+        ? draft.layerOrder
+        : DEFAULT_LAYER_ORDER;
+    const groupFlags = draft.groupFlags ?? DEFAULT_GROUP_FLAGS;
+    const bgTransform = draft.bgTransform ?? { x: 0, y: 0, zoom: 1 };
+    const charAnim = draft.characterAnim ?? { mode: 'none', speed: 1, amplitude: 1 };
+    const frameSettings = draft.frameSettings;
+    const effectSettings = draft.effectSettings;
+    const glitchSettings = draft.glitchSettings ?? {
+      mode: 'off' as const,
+      target: 'all' as const,
+      strength: 0,
+    };
+
+    const drawFrame = (timeSec: number) => {
+      if (!mCtx || !gCtx) return;
+      const media = mediaRef.current;
+
+      mCtx.setTransform(1, 0, 0, 1, 0, 0);
+      mCtx.clearRect(0, 0, renderW, renderH);
+      mCtx.fillStyle = '#0d0d0f';
+      mCtx.fillRect(0, 0, renderW, renderH);
+
+      const animOff = getCharAnimTransform(charAnim, timeSec);
+
+      for (const groupId of layerOrder) {
+        if (!groupFlags[groupId].visible) continue;
+        gCtx.setTransform(1, 0, 0, 1, 0, 0);
+        gCtx.clearRect(0, 0, renderW, renderH);
+        gCtx.save();
+        gCtx.scale(dpr, dpr);
+
+        if (groupId === 'background') {
+          const bgSrc: CanvasImageSource | null = media.bgVideo ?? media.bgImg;
+          if (
+            bgSrc &&
+            (!(bgSrc instanceof HTMLVideoElement) || bgSrc.readyState >= 2)
+          ) {
+            const drawW = STEAM_GRID.BG_WIDTH * bgTransform.zoom;
+            const drawH = bgDispH * bgTransform.zoom;
+            const dx =
+              (STEAM_GRID.BG_WIDTH - drawW) / 2 + bgTransform.x - bounds.x;
+            const dy = (bgDispH - drawH) / 2 + bgTransform.y - bounds.y;
+            gCtx.drawImage(bgSrc, dx, dy, drawW, drawH);
+          }
+          if (glitchSettings.target === 'background') {
+            gCtx.restore();
+            applyGlitchEffect(
+              gCtx,
+              scratch,
+              renderW,
+              renderH,
+              glitchSettings.mode,
+              glitchSettings.strength,
+              timeSec
+            );
+            gCtx.save();
+            gCtx.scale(dpr, dpr);
+          }
+        }
+
+        if (groupId === 'character') {
+          const cx = worldW / 2;
+          const cy = worldH / 2;
+          const drawSubset = (filterType?: 'image' | 'text') => {
+            gCtx.save();
+            gCtx.translate(cx + animOff.dx, cy + animOff.dy);
+            gCtx.rotate((animOff.dRot * Math.PI) / 180);
+            gCtx.scale(animOff.dScaleX, animOff.dScaleY);
+            gCtx.translate(-cx, -cy);
+
+            for (const layer of draft.layers) {
+              if (!layer.visible) continue;
+              if (filterType && layer.type !== filterType) continue;
+              gCtx.save();
+              gCtx.globalAlpha = layer.opacity;
+              const lx = layer.x - bounds.x;
+              const ly = layer.y - bounds.y;
+              if (layer.type === 'image') {
+                const img = media.layerImgs.get(layer.id);
+                const im = layer as ImageLayer;
+                if (img) {
+                  gCtx.translate(lx, ly);
+                  gCtx.rotate((im.rotation * Math.PI) / 180);
+                  gCtx.scale(
+                    (im.flipX ? -1 : 1) * Math.abs(im.scaleX),
+                    Math.abs(im.scaleY)
+                  );
+                  drawCharacterImageOnCanvas(gCtx, img, im, im.width, im.height);
+                }
+              } else {
+                const tx = layer as TextLayer;
+                gCtx.translate(lx, ly);
+                gCtx.rotate((tx.rotation * Math.PI) / 180);
+                gCtx.scale(tx.scaleX, tx.scaleY);
+                drawStyledTextOnCanvas(gCtx, tx, timeSec, false);
+              }
+              gCtx.restore();
+            }
+            gCtx.restore();
+          };
+
+          if (glitchSettings.target === 'character') {
+            drawSubset('image');
+            gCtx.restore();
+            applyGlitchEffect(
+              gCtx,
+              scratch,
+              renderW,
+              renderH,
+              glitchSettings.mode,
+              glitchSettings.strength,
+              timeSec
+            );
+            gCtx.save();
+            gCtx.scale(dpr, dpr);
+            drawSubset('text');
+          } else if (glitchSettings.target === 'text') {
+            drawSubset('image');
+            const tBuf = document.createElement('canvas');
+            tBuf.width = renderW;
+            tBuf.height = renderH;
+            const tCtx = tBuf.getContext('2d', { willReadFrequently: true });
+            if (tCtx) {
+              tCtx.imageSmoothingEnabled = true;
+              tCtx.imageSmoothingQuality = 'high';
+              tCtx.save();
+              tCtx.scale(dpr, dpr);
+              tCtx.translate(cx + animOff.dx, cy + animOff.dy);
+              tCtx.rotate((animOff.dRot * Math.PI) / 180);
+              tCtx.scale(animOff.dScaleX, animOff.dScaleY);
+              tCtx.translate(-cx, -cy);
+              for (const layer of draft.layers) {
+                if (!layer.visible || layer.type !== 'text') continue;
+                const tx = layer as TextLayer;
+                tCtx.save();
+                tCtx.globalAlpha = tx.opacity;
+                tCtx.translate(tx.x - bounds.x, tx.y - bounds.y);
+                tCtx.rotate((tx.rotation * Math.PI) / 180);
+                tCtx.scale(tx.scaleX, tx.scaleY);
+                drawStyledTextOnCanvas(tCtx, tx, timeSec, false);
+                tCtx.restore();
+              }
+              tCtx.restore();
+              applyGlitchEffect(
+                tCtx,
+                scratch,
+                renderW,
+                renderH,
+                glitchSettings.mode,
+                glitchSettings.strength,
+                timeSec
+              );
+              gCtx.drawImage(tBuf, 0, 0, worldW, worldH);
+            }
+          } else {
+            drawSubset();
+          }
+        }
+
+        if (groupId === 'effects' && effectSettings?.assetUrl && fxCtx) {
+          const fxSrc: CanvasImageSource | null = media.fxVideo ?? media.fxImg;
+          if (
+            fxSrc &&
+            (!(fxSrc instanceof HTMLVideoElement) || fxSrc.readyState >= 2)
+          ) {
+            renderLuminanceEffectCanvas(
+              fxCtx,
+              fxSrc,
+              renderW,
+              renderH,
+              effectSettings.color,
+              effectSettings.brightness,
+              effectSettings.opacity
+            );
+            const s = effectSettings.scale ?? 1;
+            const fw = worldW * s;
+            const fh = worldH * s;
+            const fx = (worldW - fw) / 2 + (effectSettings.offsetX ?? 0);
+            const fy = (worldH - fh) / 2 + (effectSettings.offsetY ?? 0);
+            gCtx.drawImage(fxBuf, fx, fy, fw, fh);
+          }
+        }
+
+        if (groupId === 'frame' && frameSettings && media.frameImg && fCtx) {
+          compositeFrameAcrossSlots(
+            fCtx,
+            shimmerBuf,
+            media.frameImg,
+            frameSettings.type === 'animated' ? media.shimmerVideo : null,
+            renderW,
+            renderH,
+            slots,
+            bounds,
+            frameSettings.color,
+            frameSettings.frameOpacity,
+            frameSettings.type === 'animated',
+            frameSettings.strokeOpacity,
+            timeSec,
+            frameSettings.shimmerStyle ?? 'sweep',
+            frameSettings.placement ?? 'split'
+          );
+          gCtx.drawImage(frameBuf, 0, 0, worldW, worldH);
+        }
+
+        gCtx.restore();
+        mCtx.drawImage(gCanvas, 0, 0);
+      }
+
+      if (glitchSettings.target === 'all') {
+        applyGlitchEffect(
+          mCtx,
+          scratch,
+          renderW,
+          renderH,
+          glitchSettings.mode,
+          glitchSettings.strength,
+          timeSec
+        );
+      }
+
+      // Draw ONLY the exact Steam showcase slot cutouts with transparent gaps between them
+      outCtx.clearRect(0, 0, renderW, renderH);
+      for (const slot of slots) {
+        const sx = Math.round((slot.x - bounds.x) * dpr);
+        const sy = Math.round((slot.y - bounds.y) * dpr);
+        const sw = Math.round(slot.width * dpr);
+        const sh = Math.round(slot.height * dpr);
+        outCtx.drawImage(master, sx, sy, sw, sh, sx, sy, sw, sh);
+        outCtx.strokeStyle = 'rgba(255,255,255,0.08)';
+        outCtx.lineWidth = dpr;
+        outCtx.strokeRect(sx + 0.5, sy + 0.5, sw - 1, sh - 1);
+      }
+    };
+
+    drawFrame(0);
+
+    let rafId = 0;
+    let lastMs = 0;
+    const startMs = performance.now();
+    const tick = (now: number) => {
+      rafId = requestAnimationFrame(tick);
+      if (now - lastMs < 50) return;
+      lastMs = now;
+      drawFrame((now - startMs) / 1000);
+    };
+    rafId = requestAnimationFrame(tick);
+
+    return () => cancelAnimationFrame(rafId);
+  }, [draft, slots, bounds, bgDispH, assetsReady]);
+
+  return (
+    <div className={className}>
+      <canvas
+        ref={canvasRef}
+        className="block w-full h-auto"
+        style={{ imageRendering: 'auto' }}
+      />
+    </div>
+  );
+}

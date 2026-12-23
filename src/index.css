@@ -1,0 +1,68 @@
+@import "tailwindcss";
+
+@theme {
+  --color-steam-bg: #0b0e14;
+  --color-steam-panel: #151922;
+  --color-steam-card: #1e2430;
+  --color-steam-card-hover: #242c3b;
+  --color-steam-border: rgba(255, 255, 255, 0.08);
+  --color-steam-border-strong: rgba(102, 192, 244, 0.35);
+  --color-steam-accent: #66c0f4;
+  --color-steam-accent-hover: #8fd3fa;
+  --color-steam-accent-dim: rgba(102, 192, 244, 0.12);
+  --color-steam-text: #f1f5f9;
+  --color-steam-text-secondary: #9aa5b4;
+  --color-steam-text-muted: #6f7b8a;
+
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    background-color: var(--color-steam-bg);
+    color: var(--color-steam-text);
+    font-family: var(--font-sans);
+    color-scheme: dark;
+  }
+
+  body {
+    background-color: var(--color-steam-bg);
+    color: var(--color-steam-text);
+    min-height: 100dvh;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  /* Subtle dark scrollbar matching Steam panels */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: var(--color-steam-bg);
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: #283040;
+    border-radius: 4px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: #364156;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
