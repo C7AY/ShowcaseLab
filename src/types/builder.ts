@@ -13,6 +13,7 @@ import type {
   LayerGroupFlagsMap,
   MainLayerGroupId,
 } from './studio';
+import type { SteamAvatarChoice } from '../utils/steamAvatarSearch';
 
 export type ShowcaseMode =
   | 'featured'
@@ -104,10 +105,35 @@ export interface TextLayer extends BaseLayer {
 
 export type CanvasLayer = ImageLayer | TextLayer;
 
+export type SecondaryShowcaseMode = 'featured' | 'artwork' | 'triple' | 'workshop';
+
+export interface SecondaryShowcaseConfig {
+  enabled: boolean;
+  mode: SecondaryShowcaseMode;
+  height: number;
+  /** Vertical gap (px on 1920px grid) between bottom of primary showcase and top of secondary showcase */
+  gapY: number;
+  workshopRows: WorkshopRows;
+  title: string;
+}
+
+export type BuilderZoneId = 'primary' | 'secondary' | 'avatar';
+
+export interface ZoneSceneState {
+  layers: CanvasLayer[];
+  layerOrder: MainLayerGroupId[];
+  groupFlags: LayerGroupFlagsMap;
+  characterAnim: CharacterAnimSettings;
+  frameSettings: FrameSettings;
+  effectSettings: EffectSettings;
+  glitchSettings: GlitchSettings;
+}
+
 export interface BuilderDraft {
   mode: ShowcaseMode;
   workshopRows: WorkshopRows;
   showcaseHeight: number;
+  secondaryShowcase?: SecondaryShowcaseConfig;
   background: BackgroundState;
   layers: CanvasLayer[];
   frameId: FramePresetId;
@@ -121,6 +147,11 @@ export interface BuilderDraft {
   frameSettings?: FrameSettings;
   effectSettings?: EffectSettings;
   glitchSettings?: GlitchSettings;
+  // Independent per-zone scenes sharing the same 1920px Steam background
+  secondaryScene?: ZoneSceneState;
+  avatarEnabled?: boolean;
+  avatarScene?: ZoneSceneState;
+  steamAvatar?: SteamAvatarChoice | null;
 }
 
 export const EDITOR_FONTS = [

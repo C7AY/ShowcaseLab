@@ -31,7 +31,7 @@ export function TopBar({
         {/* Contextual breadcrumb */}
         <nav aria-label="Путь раздела" className="flex items-center gap-1.5 min-w-0 text-sm">
           <span className="hidden sm:inline text-[#6f7b8a] whitespace-nowrap shrink-0">
-            SteamCraft
+            ShowCaseLab
           </span>
           <ChevronRight
             className="hidden sm:inline h-3.5 w-3.5 shrink-0 text-[#6f7b8a]"

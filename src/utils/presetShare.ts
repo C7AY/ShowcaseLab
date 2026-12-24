@@ -141,7 +141,7 @@ export function serializeDraftToPreset(
   return {
     config: {
       version: 1,
-      name: title.trim() || 'Новый пресет SteamCraft',
+      name: title.trim() || 'Новый пресет ShowCaseLab',
       mode: draft.mode,
       workshopRows: draft.workshopRows,
       showcaseHeight: draft.showcaseHeight,
@@ -299,7 +299,7 @@ export const BUILTIN_STARTER_PRESETS: GalleryPresetItem[] = [
   {
     id: 'starter-steam-animated',
     title: 'Неоновый минимализм',
-    author: 'SteamCraft',
+    author: 'ShowCaseLab',
     previewUrl: STEAM_BACKGROUNDS[0].imageUrl,
     tags: ['artwork', 'анимация', 'steam'],
     config: {
@@ -343,7 +343,7 @@ export const BUILTIN_STARTER_PRESETS: GalleryPresetItem[] = [
   {
     id: 'starter-steam-workshop',
     title: 'Сетка мастерской',
-    author: 'SteamCraft',
+    author: 'ShowCaseLab',
     previewUrl: STEAM_BACKGROUNDS[2].imageUrl,
     tags: ['workshop', 'тёмный', 'steam'],
     config: {
@@ -387,7 +387,7 @@ export const BUILTIN_STARTER_PRESETS: GalleryPresetItem[] = [
   {
     id: 'starter-steam-featured',
     title: 'Избранный профиль',
-    author: 'SteamCraft',
+    author: 'ShowCaseLab',
     previewUrl: STEAM_BACKGROUNDS[3].imageUrl,
     tags: ['featured', 'атмосфера', 'steam'],
     config: {
@@ -431,7 +431,7 @@ export const BUILTIN_STARTER_PRESETS: GalleryPresetItem[] = [
   {
     id: 'starter-steam-classic',
     title: 'Классическая витрина',
-    author: 'SteamCraft',
+    author: 'ShowCaseLab',
     previewUrl: STEAM_BACKGROUNDS[1].imageUrl,
     tags: ['artwork', 'статика', 'steam'],
     config: {

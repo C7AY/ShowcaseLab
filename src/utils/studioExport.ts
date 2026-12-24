@@ -3,12 +3,14 @@ import { applyPalette, GIFEncoder, quantize } from 'gifenc';
 import JSZip from 'jszip';
 import type {
   BackgroundState,
+  BuilderZoneId,
   CanvasLayer,
   ImageLayer,
   ShowcaseMode,
   SlotRect,
   TextLayer,
   WorkshopRows,
+  ZoneSceneState,
 } from '../types/builder';
 import type {
   BackgroundTransform,
@@ -32,6 +34,13 @@ import {
   getCharAnimTransform,
 } from './studioEffects';
 
+export interface StudioExportExtraZone {
+  id: BuilderZoneId;
+  label: string;
+  slots: SlotRect[];
+  scene: ZoneSceneState;
+}
+
 export interface StudioExportOptions {
   slots: SlotRect[];
   zipFilename: string;
@@ -46,6 +55,7 @@ export interface StudioExportOptions {
   frameSettings: FrameSettings;
   effectSettings: EffectSettings;
   glitchSettings: GlitchSettings;
+  extraZones?: StudioExportExtraZone[];
   onProgress?: (percent: number, label: string) => void;
 }
 
@@ -147,7 +157,22 @@ function seekVideo(v: HTMLVideoElement, timeSec: number): Promise<void> {
 export async function exportStudioToZip(
   opts: StudioExportOptions
 ): Promise<{ isGif: boolean; files: Array<{ name: string; sizeBytes: number; overLimit: boolean }> }> {
-  const animated = isSceneAnimated(opts);
+  const extraZones = (opts.extraZones ?? []).filter((z) => z.slots.length > 0);
+  const animated =
+    (opts.mode !== 'avatar' && isSceneAnimated(opts)) ||
+    extraZones
+      .filter((z) => z.id !== 'avatar')
+      .some((z) =>
+        isSceneAnimated({
+          background: opts.background,
+          frameSettings: z.scene.frameSettings,
+          effectSettings: z.scene.effectSettings,
+          characterAnim: z.scene.characterAnim,
+          glitchSettings: z.scene.glitchSettings,
+          layers: z.scene.layers,
+          groupFlags: z.scene.groupFlags,
+        })
+      );
   const {
     slots,
     zipFilename,
@@ -546,12 +571,293 @@ export async function exportStudioToZip(
       }
     }
 
+    // Render any additional independent zones (2nd showcase, background-synced Avatar)
+    const allReadmeSlots: SlotRect[] = [...slots];
+    for (const zone of extraZones) {
+      onProgress?.(93, `Рендер зоны: ${zone.label}...`);
+      const zBounds = getShowcaseBounds(zone.slots);
+      const zW = Math.max(1, Math.round(zBounds.width));
+      const zH = Math.max(1, Math.round(zBounds.height));
+      // Steam does NOT allow uploading custom animated GIF avatars — always export static 2x PNG.
+      const zAnimated =
+        zone.id === 'avatar'
+          ? false
+          : isSceneAnimated({
+              background,
+              frameSettings: zone.scene.frameSettings,
+              effectSettings: zone.scene.effectSettings,
+              characterAnim: zone.scene.characterAnim,
+              glitchSettings: zone.scene.glitchSettings,
+              layers: zone.scene.layers,
+              groupFlags: zone.scene.groupFlags,
+            });
+      const zSs = zAnimated ? 1 : 2;
+      const zRW = zW * zSs;
+      const zRH = zH * zSs;
+
+      const zFrameImg = zone.scene.frameSettings.assetUrl
+        ? await loadImg(zone.scene.frameSettings.assetUrl)
+        : null;
+      const zShimmerVid =
+        zone.scene.frameSettings.type === 'animated' && zone.scene.frameSettings.shimmerUrl
+          ? await loadVideo(zone.scene.frameSettings.shimmerUrl)
+          : null;
+      const zFxImg =
+        zone.scene.effectSettings.assetUrl && !zone.scene.effectSettings.isVideo
+          ? await loadImg(zone.scene.effectSettings.assetUrl)
+          : null;
+      const zFxVid =
+        zone.scene.effectSettings.assetUrl && zone.scene.effectSettings.isVideo
+          ? await loadVideo(zone.scene.effectSettings.assetUrl)
+          : null;
+      const zLayerImgs = new Map<string, HTMLImageElement>();
+      for (const l of zone.scene.layers) {
+        if (l.type === 'image' && l.visible) {
+          const im = await loadImg(l.src);
+          if (im) zLayerImgs.set(l.id, im);
+        }
+      }
+
+      const zMaster = document.createElement('canvas');
+      zMaster.width = zRW;
+      zMaster.height = zRH;
+      const zmCtx = zMaster.getContext('2d', { willReadFrequently: true });
+      const zGroup = document.createElement('canvas');
+      zGroup.width = zRW;
+      zGroup.height = zRH;
+      const zgCtx = zGroup.getContext('2d', { willReadFrequently: true });
+      const zFxBuf = document.createElement('canvas');
+      zFxBuf.width = zRW;
+      zFxBuf.height = zRH;
+      const zFxCtx = zFxBuf.getContext('2d', { willReadFrequently: true });
+      const zFrameBuf = document.createElement('canvas');
+      zFrameBuf.width = zRW;
+      zFrameBuf.height = zRH;
+      const zFCtx = zFrameBuf.getContext('2d', { willReadFrequently: true });
+      const zScratch = document.createElement('canvas');
+      const zShimmerBuf = document.createElement('canvas');
+
+      const drawZoneAt = async (tSec: number) => {
+        if (!zmCtx || !zgCtx) return;
+        if (bgVideo) await seekVideo(bgVideo, tSec);
+        if (zShimmerVid) await seekVideo(zShimmerVid, tSec);
+        if (zFxVid) await seekVideo(zFxVid, tSec);
+
+        zmCtx.setTransform(1, 0, 0, 1, 0, 0);
+        zmCtx.clearRect(0, 0, zRW, zRH);
+        zmCtx.fillStyle = '#0b0e14';
+        zmCtx.fillRect(0, 0, zRW, zRH);
+
+        const animOff = getCharAnimTransform(zone.scene.characterAnim, tSec);
+        for (const gid of zone.scene.layerOrder) {
+          if (!zone.scene.groupFlags[gid].visible) continue;
+          zgCtx.setTransform(1, 0, 0, 1, 0, 0);
+          zgCtx.clearRect(0, 0, zRW, zRH);
+          zgCtx.save();
+          zgCtx.scale(zSs, zSs);
+          if (gid === 'background') {
+            const src: CanvasImageSource | null = bgVideo ?? bgImg;
+            if (src) {
+              const drawW = STEAM_GRID.BG_WIDTH * bgTransform.zoom;
+              const drawH = bgDispH * bgTransform.zoom;
+              zgCtx.drawImage(
+                src,
+                (STEAM_GRID.BG_WIDTH - drawW) / 2 + bgTransform.x - zBounds.x,
+                (bgDispH - drawH) / 2 + bgTransform.y - zBounds.y,
+                drawW,
+                drawH
+              );
+            }
+          }
+          if (gid === 'character') {
+            zgCtx.save();
+            zgCtx.translate(zW / 2 + animOff.dx, zH / 2 + animOff.dy);
+            zgCtx.rotate((animOff.dRot * Math.PI) / 180);
+            zgCtx.scale(animOff.dScaleX, animOff.dScaleY);
+            zgCtx.translate(-zW / 2, -zH / 2);
+            for (const l of zone.scene.layers) {
+              if (!l.visible) continue;
+              zgCtx.save();
+              zgCtx.globalAlpha = l.opacity;
+              zgCtx.translate(l.x - zBounds.x, l.y - zBounds.y);
+              if (l.type === 'image') {
+                const imEl = zLayerImgs.get(l.id);
+                const im = l as ImageLayer;
+                if (imEl) {
+                  zgCtx.rotate((im.rotation * Math.PI) / 180);
+                  zgCtx.scale((im.flipX ? -1 : 1) * Math.abs(im.scaleX), Math.abs(im.scaleY));
+                  drawCharacterImageOnCanvas(zgCtx, imEl, im, im.width, im.height);
+                }
+              } else {
+                const tx = l as TextLayer;
+                zgCtx.rotate((tx.rotation * Math.PI) / 180);
+                zgCtx.scale(tx.scaleX, tx.scaleY);
+                drawStyledTextOnCanvas(zgCtx, tx, tSec, false);
+              }
+              zgCtx.restore();
+            }
+            zgCtx.restore();
+          }
+          if (gid === 'effects' && (zFxVid ?? zFxImg) && zFxCtx) {
+            renderLuminanceEffectCanvas(
+              zFxCtx,
+              (zFxVid ?? zFxImg)!,
+              zRW,
+              zRH,
+              zone.scene.effectSettings.color,
+              zone.scene.effectSettings.brightness,
+              zone.scene.effectSettings.opacity
+            );
+            const s = zone.scene.effectSettings.scale ?? 1;
+            const fw = zW * s;
+            const fh = zH * s;
+            zgCtx.drawImage(
+              zFxBuf,
+              (zW - fw) / 2 + (zone.scene.effectSettings.offsetX ?? 0),
+              (zH - fh) / 2 + (zone.scene.effectSettings.offsetY ?? 0),
+              fw,
+              fh
+            );
+          }
+          if (gid === 'frame' && zFrameImg && zFCtx) {
+            compositeFrameAcrossSlots(
+              zFCtx,
+              zShimmerBuf,
+              zFrameImg,
+              zone.scene.frameSettings.type === 'animated' ? zShimmerVid : null,
+              zRW,
+              zRH,
+              zone.slots,
+              zBounds,
+              zone.scene.frameSettings.color,
+              zone.scene.frameSettings.frameOpacity,
+              zone.scene.frameSettings.type === 'animated',
+              zone.scene.frameSettings.strokeOpacity,
+              tSec,
+              zone.scene.frameSettings.shimmerStyle ?? 'sweep',
+              zone.scene.frameSettings.placement ?? 'split'
+            );
+            zgCtx.drawImage(zFrameBuf, 0, 0, zW, zH);
+          }
+          zgCtx.restore();
+          zmCtx.drawImage(zGroup, 0, 0);
+        }
+        if (zone.scene.glitchSettings.mode !== 'off' && zone.scene.glitchSettings.strength > 0) {
+          applyGlitchEffect(
+            zmCtx,
+            zScratch,
+            zRW,
+            zRH,
+            zone.scene.glitchSettings.mode,
+            zone.scene.glitchSettings.strength,
+            tSec
+          );
+        }
+      };
+
+      try {
+        if (!zAnimated) {
+          await drawZoneAt(0);
+          for (const slot of zone.slots) {
+            const c = document.createElement('canvas');
+            c.width = Math.round(slot.width);
+            c.height = Math.round(slot.height);
+            const cx = c.getContext('2d');
+            if (!cx) continue;
+            setHighQuality(cx);
+            cx.drawImage(
+              zMaster,
+              Math.round((slot.x - zBounds.x) * zSs),
+              Math.round((slot.y - zBounds.y) * zSs),
+              c.width * zSs,
+              c.height * zSs,
+              0,
+              0,
+              c.width,
+              c.height
+            );
+            const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'));
+            if (blob) {
+              zip.file(slot.filename, blob);
+              allReadmeSlots.push(slot);
+              outputFiles.push({
+                name: slot.filename,
+                sizeBytes: blob.size,
+                overLimit: blob.size >= STEAM_GIF_LIMIT_BYTES,
+              });
+            }
+          }
+        } else {
+          const zFps = 12;
+          const zFrames = Math.round(zFps * 2.5);
+          const zDelay = Math.round(1000 / zFps);
+          const encoders = zone.slots.map((slot) => {
+            const c = document.createElement('canvas');
+            c.width = Math.round(slot.width);
+            c.height = Math.round(slot.height);
+            return {
+              slot,
+              canvas: c,
+              ctx: c.getContext('2d', { willReadFrequently: true })!,
+              encoder: GIFEncoder(),
+              gifName: slot.filename.replace(/\.png$/i, '.gif'),
+            };
+          });
+          for (let fi = 0; fi < zFrames; fi++) {
+            await drawZoneAt(fi / zFps);
+            for (const item of encoders) {
+              item.ctx.clearRect(0, 0, item.canvas.width, item.canvas.height);
+              item.ctx.drawImage(
+                zMaster,
+                Math.round(item.slot.x - zBounds.x),
+                Math.round(item.slot.y - zBounds.y),
+                item.canvas.width,
+                item.canvas.height,
+                0,
+                0,
+                item.canvas.width,
+                item.canvas.height
+              );
+              const px = item.ctx.getImageData(0, 0, item.canvas.width, item.canvas.height).data;
+              const pal = quantize(px, 128, { format: 'rgb565' });
+              item.encoder.writeFrame(applyPalette(px, pal, 'rgb565'), item.canvas.width, item.canvas.height, {
+                palette: pal,
+                delay: zDelay,
+                repeat: 0,
+              });
+            }
+            await new Promise((r) => window.setTimeout(r, 0));
+          }
+          for (const item of encoders) {
+            item.encoder.finish();
+            const blob = new Blob([new Uint8Array(item.encoder.bytes())], { type: 'image/gif' });
+            zip.file(item.gifName, blob);
+            allReadmeSlots.push(item.slot);
+            outputFiles.push({
+              name: item.gifName,
+              sizeBytes: blob.size,
+              overLimit: blob.size >= STEAM_GIF_LIMIT_BYTES,
+            });
+          }
+        }
+      } finally {
+        if (zShimmerVid) {
+          zShimmerVid.pause();
+          zShimmerVid.src = '';
+        }
+        if (zFxVid) {
+          zFxVid.pause();
+          zFxVid.src = '';
+        }
+      }
+    }
+
     const readme = buildSteamUploadReadme({
       zipFilename: opts.zipFilename,
       mode: opts.mode ?? 'artwork',
       workshopRows: opts.workshopRows ?? 1,
       isGif: animated,
-      slots,
+      slots: allReadmeSlots,
       files: outputFiles,
     });
     zip.file('README.txt', readme);
@@ -600,7 +906,7 @@ function buildSteamUploadReadme(params: {
   const sep = '================================================================';
   const lines: string[] = [
     sep,
-    'SteamCraft — ПОЛНАЯ ИНСТРУКЦИЯ ПО ЗАГРУЗКЕ ВИТРИНЫ В STEAM',
+    'ShowCaseLab — ПОЛНАЯ ИНСТРУКЦИЯ ПО ЗАГРУЗКЕ ВИТРИНЫ В STEAM',
     sep,
     '',
     `Архив: ${zipFilename}`,
@@ -613,7 +919,7 @@ function buildSteamUploadReadme(params: {
       const slot = slots[idx];
       const dims = slot ? `${Math.round(slot.width)}×${Math.round(slot.height)} px` : '';
       const warn = f.overLimit
-        ? '  [!] ПРЕВЫШАЕТ 5 МБ — сожмите в SteamCraft -> "Сжатие GIF"'
+        ? '  [!] ПРЕВЫШАЕТ 5 МБ — сожмите в ShowCaseLab -> "Сжатие GIF"'
         : '  [OK]';
       return `  ${idx + 1}) ${f.name}${dims ? ` (${dims})` : ''} — ${formatFileSizeMb(f.sizeBytes)}${warn}`;
     }),
@@ -623,8 +929,19 @@ function buildSteamUploadReadme(params: {
     lines.push(
       '',
       '  ВАЖНО: Steam не принимает GIF тяжелее 5 МБ.',
-      '  Откройте раздел "Сжатие GIF" в SteamCraft, загрузите помеченный файл',
+      '  Откройте раздел "Сжатие GIF" в ShowCaseLab, загрузите помеченный файл',
       '  и уменьшите размер до < 4.9 МБ перед загрузкой в Steam.'
+    );
+  }
+
+  if (mode === 'avatar' || files.some((f) => /avatar/i.test(f.name))) {
+    lines.push(
+      '',
+      '  ПРАВИЛО STEAM ДЛЯ АВАТАРА:',
+      '  Steam НЕ позволяет загружать свои анимированные GIF-аватары —',
+      '  ваш макет сохранён как статичный avatar.png (184×184 px).',
+      '  Анимированный аватар можно приобрести только в Магазине очков Steam:',
+      '  https://store.steampowered.com/points/shop/c/avatar'
     );
   }
 
@@ -771,7 +1088,7 @@ function buildSteamUploadReadme(params: {
     '  • Прозрачный/битый GIF? Вес файла должен быть строго меньше 5 МБ (5 242 880 байт).',
     '',
     sep,
-    'Создано в SteamCraft — 100% локально, бесплатно и без загрузки на сторонние серверы.',
+    'Создано в ShowCaseLab — 100% локально, бесплатно и без загрузки на сторонние серверы.',
     sep
   );
 

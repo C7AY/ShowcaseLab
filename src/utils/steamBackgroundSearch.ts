@@ -81,9 +81,10 @@ function mapRewardItem(item: RawRewardItem): LiveSteamBackgroundResult | null {
     imageUrl: staticImg || fullUrl,
     videoUrl,
     pointsShopUrl: appid
-      ? `https://store.steampowered.com/points/shop/app/${appid}/cluster/3`
+      ? `https://store.steampowered.com/points/shop/app/${appid}/cluster/5`
       : 'https://store.steampowered.com/points/shop/c/backgrounds',
     marketUrl: `https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=${encodeURIComponent(name)}`,
+    marketable: !isAnimated && appid !== 1263950 && appid !== 1600530,
     pricePoints: Number(item.point_cost ?? (isAnimated ? 2000 : 500)),
     dominantColor: '#1b2838',
     tags: [isAnimated ? 'анимированный' : 'статичный', gameName.toLowerCase(), `app:${appid}`],
@@ -156,9 +157,15 @@ async function fetchJsonWithTimeout(url: string, timeoutMs = 6000): Promise<unkn
  */
 export async function searchSteamBackgroundsLive(
   query: string,
-  opts: { filter?: 'all' | 'static' | 'animated'; count?: number } = {}
+  opts: {
+    filter?: 'all' | 'static' | 'animated';
+    count?: number;
+    cursor?: string;
+  } = {}
 ): Promise<{
   items: LiveSteamBackgroundResult[];
+  nextCursor?: string;
+  totalCount?: number;
   directMedia?: { url: string; isVideo: boolean; name: string };
   error?: string;
 }> {
@@ -167,11 +174,11 @@ export async function searchSteamBackgroundsLive(
     return { items: [], directMedia: parsed.directMedia };
   }
 
-  const requestedCount = opts.count ?? 24;
+  const requestedCount = opts.count ?? 30;
   const fetchCount =
     opts.filter === 'animated' || opts.filter === 'static'
-      ? Math.max(50, requestedCount * 2)
-      : requestedCount;
+      ? Math.max(50, Math.min(100, requestedCount * 2))
+      : Math.min(100, requestedCount);
 
   const params = new URLSearchParams({
     count: String(fetchCount),
@@ -180,6 +187,9 @@ export async function searchSteamBackgroundsLive(
   // MUST use indexed notation so Steam enforces the Profile Background class filter
   params.set('community_item_classes[0]', '3');
 
+  if (opts.cursor) {
+    params.set('cursor', opts.cursor);
+  }
   if (parsed.appId) {
     params.set('appids[0]', parsed.appId);
   } else if (parsed.searchTerm) {
@@ -197,7 +207,11 @@ export async function searchSteamBackgroundsLive(
   for (const endpoint of candidates) {
     try {
       const data = (await fetchJsonWithTimeout(endpoint)) as {
-        response?: { definitions?: RawRewardItem[] };
+        response?: {
+          definitions?: RawRewardItem[];
+          next_cursor?: string;
+          total_count?: number;
+        };
       };
       const defs = data?.response?.definitions;
       if (Array.isArray(defs)) {
@@ -211,7 +225,21 @@ export async function searchSteamBackgroundsLive(
           items = items.filter((item) => item.type === 'static');
         }
 
-        return { items: items.slice(0, requestedCount) };
+        const nextCursor =
+          data.response?.next_cursor &&
+          data.response.next_cursor !== opts.cursor &&
+          defs.length > 0
+            ? data.response.next_cursor
+            : undefined;
+
+        return {
+          items,
+          nextCursor,
+          totalCount:
+            typeof data.response?.total_count === 'number'
+              ? data.response.total_count
+              : undefined,
+        };
       }
     } catch (err) {
       lastErr = err instanceof Error ? err.message : 'CORS / Network error';

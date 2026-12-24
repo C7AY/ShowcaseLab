@@ -6,7 +6,6 @@
 import { useEffect, useState } from 'react';
 import { AppShell } from './components/layout/AppShell';
 import { DEFAULT_PAGE_ID, isValidPageId } from './config/navigation';
-import { AvatarMakerPage } from './pages/AvatarMakerPage';
 import { BuilderPage } from './pages/BuilderPage';
 import { GalleryPage } from './pages/GalleryPage';
 import { GifCompressorPage } from './pages/GifCompressorPage';
@@ -52,7 +51,7 @@ export default function App() {
       case 'gif-compressor':
         return <GifCompressorPage onNavigate={handleSelectPage} />;
       case 'tool-avatar':
-        return <AvatarMakerPage />;
+        return <BuilderPage onNavigate={handleSelectPage} />;
       case 'tool-video':
         return <VideoShowcasePage />;
       case 'tool-text':

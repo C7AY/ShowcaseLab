@@ -25,11 +25,16 @@ import { STEAM_BACKGROUNDS, type SteamBackgroundItem } from '../data/backgrounds
 import type { FramePresetId } from '../data/frames';
 import type {
   BackgroundState,
+  BuilderDraft,
+  BuilderZoneId,
   CanvasLayer,
   ImageLayer,
+  SecondaryShowcaseConfig,
+  SecondaryShowcaseMode,
   ShowcaseMode,
   TextLayer,
   WorkshopRows,
+  ZoneSceneState,
 } from '../types/builder';
 import type { PageId } from '../types/navigation';
 import {
@@ -65,6 +70,7 @@ import {
   STEAM_GRID,
   clampShowcaseHeight,
   computeBgDisplayHeight,
+  getSecondaryShowcaseSlots,
   getShowcaseBounds,
   getShowcaseSlots,
 } from '../utils/steamGeometry';
@@ -158,6 +164,23 @@ function makeLayerId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function createEmptyZoneScene(): ZoneSceneState {
+  return {
+    layers: [],
+    layerOrder: [...DEFAULT_LAYER_ORDER],
+    groupFlags: {
+      background: { ...DEFAULT_GROUP_FLAGS.background },
+      character: { ...DEFAULT_GROUP_FLAGS.character },
+      effects: { ...DEFAULT_GROUP_FLAGS.effects },
+      frame: { ...DEFAULT_GROUP_FLAGS.frame },
+    },
+    characterAnim: createInitialCharacterAnim(),
+    frameSettings: createInitialFrameSettings(),
+    effectSettings: createInitialEffectSettings(),
+    glitchSettings: createInitialGlitchSettings(),
+  };
+}
+
 export function BuilderPage({ onNavigate }: BuilderPageProps) {
   const stageRef = useRef<Konva.Stage | null>(null);
   const objectUrlsRef = useRef<string[]>([]);
@@ -168,11 +191,25 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
   const [showcaseHeight, setShowcaseHeight] = useState<number>(
     STEAM_GRID.DEFAULT_HEIGHT
   );
+  const [secondaryShowcase, setSecondaryShowcase] = useState<SecondaryShowcaseConfig>({
+    enabled: false,
+    mode: 'featured',
+    height: 340,
+    gapY: 92,
+    workshopRows: 1,
+    title: 'Витрина скриншотов',
+  });
   const [background, setBackground] = useState<BackgroundState>(createInitialBackground);
   const [bgTransform, setBgTransform] = useState<BackgroundTransform>({ x: 0, y: 0, zoom: 1 });
   const [isVideoPlaying, setIsVideoPlaying] = useState(true);
   const [layers, setLayers] = useState<CanvasLayer[]>([]);
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
+
+  const [activeZone, setActiveZone] = useState<BuilderZoneId>('primary');
+  const [avatarEnabled, setAvatarEnabled] = useState(false);
+  const [secondaryScene, setSecondaryScene] = useState<ZoneSceneState>(createEmptyZoneScene);
+  const [avatarScene, setAvatarScene] = useState<ZoneSceneState>(createEmptyZoneScene);
+  const [steamAvatar, setSteamAvatar] = useState<BuilderDraft['steamAvatar']>(null);
 
   const [layerOrder, setLayerOrder] = useState<MainLayerGroupId[]>(DEFAULT_LAYER_ORDER);
   const [groupFlags, setGroupFlags] = useState<LayerGroupFlagsMap>(DEFAULT_GROUP_FLAGS);
@@ -266,6 +303,9 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
           setMode(draft.mode);
           setWorkshopRows(draft.workshopRows);
           setShowcaseHeight(draft.showcaseHeight);
+          if (draft.secondaryShowcase) {
+            setSecondaryShowcase(draft.secondaryShowcase);
+          }
           setBackground(draft.background);
           setLayers(draft.layers);
           setFrameId(draft.frameId);
@@ -280,6 +320,10 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
           if (draft.frameSettings) setFrameSettings(draft.frameSettings);
           if (draft.effectSettings) setEffectSettings(draft.effectSettings);
           if (draft.glitchSettings) setGlitchSettings(draft.glitchSettings);
+          if (draft.secondaryScene) setSecondaryScene(draft.secondaryScene);
+          if (draft.avatarScene) setAvatarScene(draft.avatarScene);
+          if (typeof draft.avatarEnabled === 'boolean') setAvatarEnabled(draft.avatarEnabled);
+          setSteamAvatar(draft.steamAvatar ?? null);
           setSaveNotice('Черновик восстановлен');
         }
       })
@@ -300,6 +344,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
       mode,
       workshopRows,
       showcaseHeight,
+      secondaryShowcase,
       background,
       layers,
       frameId,
@@ -312,6 +357,10 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
       frameSettings,
       effectSettings,
       glitchSettings,
+      secondaryScene,
+      avatarEnabled,
+      avatarScene,
+      steamAvatar,
     };
     latestDraftPayloadRef.current = payload;
 
@@ -331,6 +380,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
     mode,
     workshopRows,
     showcaseHeight,
+    secondaryShowcase,
     background,
     layers,
     frameId,
@@ -343,6 +393,10 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
     frameSettings,
     effectSettings,
     glitchSettings,
+    secondaryScene,
+    avatarEnabled,
+    avatarScene,
+    steamAvatar,
   ]);
 
   // Flush the very latest draft immediately when leaving the Builder (e.g., clicking "Превью")
@@ -354,10 +408,240 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
     };
   }, []);
 
-  const slots = useMemo(
-    () => getShowcaseSlots(mode, showcaseHeight, workshopRows),
+  const primarySlots = useMemo(
+    () =>
+      getShowcaseSlots(
+        mode === 'avatar' ? 'artwork' : mode,
+        showcaseHeight,
+        workshopRows
+      ),
     [mode, showcaseHeight, workshopRows]
   );
+
+  const secondarySlots = useMemo(
+    () => getSecondaryShowcaseSlots(primarySlots, secondaryShowcase),
+    [primarySlots, secondaryShowcase]
+  );
+
+  const avatarSlots = useMemo(
+    () => getShowcaseSlots('avatar', STEAM_GRID.AVATAR_SIZE, 1),
+    []
+  );
+
+  const activeSlots = useMemo(() => {
+    if (activeZone === 'secondary' && secondaryShowcase.enabled && secondarySlots.length > 0) {
+      return secondarySlots;
+    }
+    if (activeZone === 'avatar') {
+      return avatarSlots;
+    }
+    return primarySlots;
+  }, [activeZone, secondaryShowcase.enabled, secondarySlots, avatarSlots, primarySlots]);
+
+  const primaryScene: ZoneSceneState = useMemo(
+    () => ({
+      layers,
+      layerOrder,
+      groupFlags,
+      characterAnim,
+      frameSettings,
+      effectSettings,
+      glitchSettings,
+    }),
+    [layers, layerOrder, groupFlags, characterAnim, frameSettings, effectSettings, glitchSettings]
+  );
+
+  const activeScene: ZoneSceneState =
+    activeZone === 'secondary'
+      ? secondaryScene
+      : activeZone === 'avatar'
+      ? avatarScene
+      : primaryScene;
+
+  const setActiveLayers = useCallback(
+    (updater: (prev: CanvasLayer[]) => CanvasLayer[]) => {
+      if (activeZone === 'secondary') {
+        setSecondaryScene((prev) => ({ ...prev, layers: updater(prev.layers) }));
+      } else if (activeZone === 'avatar') {
+        setAvatarScene((prev) => ({ ...prev, layers: updater(prev.layers) }));
+      } else {
+        setLayers(updater);
+      }
+    },
+    [activeZone]
+  );
+
+  const setActiveLayerOrder = useCallback(
+    (updater: (prev: MainLayerGroupId[]) => MainLayerGroupId[]) => {
+      if (activeZone === 'secondary') {
+        setSecondaryScene((prev) => ({ ...prev, layerOrder: updater(prev.layerOrder) }));
+      } else if (activeZone === 'avatar') {
+        setAvatarScene((prev) => ({ ...prev, layerOrder: updater(prev.layerOrder) }));
+      } else {
+        setLayerOrder(updater);
+      }
+    },
+    [activeZone]
+  );
+
+  const setActiveGroupFlags = useCallback(
+    (updater: (prev: LayerGroupFlagsMap) => LayerGroupFlagsMap) => {
+      if (activeZone === 'secondary') {
+        setSecondaryScene((prev) => ({ ...prev, groupFlags: updater(prev.groupFlags) }));
+      } else if (activeZone === 'avatar') {
+        setAvatarScene((prev) => ({ ...prev, groupFlags: updater(prev.groupFlags) }));
+      } else {
+        setGroupFlags(updater);
+      }
+    },
+    [activeZone]
+  );
+
+  const updateActiveCharacterAnim = useCallback(
+    (patch: Partial<CharacterAnimSettings>) => {
+      if (activeZone === 'secondary') {
+        setSecondaryScene((prev) => ({
+          ...prev,
+          characterAnim: { ...prev.characterAnim, ...patch },
+        }));
+      } else if (activeZone === 'avatar') {
+        setAvatarScene((prev) => ({
+          ...prev,
+          characterAnim: { ...prev.characterAnim, ...patch },
+        }));
+      } else {
+        setCharacterAnim((prev) => ({ ...prev, ...patch }));
+      }
+    },
+    [activeZone]
+  );
+
+  const updateActiveFrameSettings = useCallback(
+    (patch: Partial<FrameSettings>) => {
+      if (activeZone === 'secondary') {
+        setSecondaryScene((prev) => ({
+          ...prev,
+          frameSettings: { ...prev.frameSettings, ...patch },
+        }));
+      } else if (activeZone === 'avatar') {
+        setAvatarScene((prev) => ({
+          ...prev,
+          frameSettings: { ...prev.frameSettings, ...patch },
+        }));
+      } else {
+        setFrameSettings((prev) => ({ ...prev, ...patch }));
+        if (patch.assetId) setFrameId('none');
+      }
+    },
+    [activeZone]
+  );
+
+  const resetActiveFrameSettings = useCallback(() => {
+    const fresh = createInitialFrameSettings();
+    if (activeZone === 'secondary') {
+      setSecondaryScene((prev) => ({ ...prev, frameSettings: fresh }));
+    } else if (activeZone === 'avatar') {
+      setAvatarScene((prev) => ({ ...prev, frameSettings: fresh }));
+    } else {
+      setFrameSettings(fresh);
+    }
+  }, [activeZone]);
+
+  const updateActiveEffectSettings = useCallback(
+    (patch: Partial<EffectSettings>) => {
+      if (activeZone === 'secondary') {
+        setSecondaryScene((prev) => ({
+          ...prev,
+          effectSettings: { ...prev.effectSettings, ...patch },
+        }));
+      } else if (activeZone === 'avatar') {
+        setAvatarScene((prev) => ({
+          ...prev,
+          effectSettings: { ...prev.effectSettings, ...patch },
+        }));
+      } else {
+        setEffectSettings((prev) => ({ ...prev, ...patch }));
+      }
+    },
+    [activeZone]
+  );
+
+  const resetActiveEffectSettings = useCallback(() => {
+    const fresh = createInitialEffectSettings();
+    if (activeZone === 'secondary') {
+      setSecondaryScene((prev) => ({ ...prev, effectSettings: fresh }));
+    } else if (activeZone === 'avatar') {
+      setAvatarScene((prev) => ({ ...prev, effectSettings: fresh }));
+    } else {
+      setEffectSettings(fresh);
+    }
+  }, [activeZone]);
+
+  const updateActiveGlitchSettings = useCallback(
+    (patch: Partial<GlitchSettings>) => {
+      if (activeZone === 'secondary') {
+        setSecondaryScene((prev) => ({
+          ...prev,
+          glitchSettings: { ...prev.glitchSettings, ...patch },
+        }));
+      } else if (activeZone === 'avatar') {
+        setAvatarScene((prev) => ({
+          ...prev,
+          glitchSettings: { ...prev.glitchSettings, ...patch },
+        }));
+      } else {
+        setGlitchSettings((prev) => ({ ...prev, ...patch }));
+      }
+    },
+    [activeZone]
+  );
+
+  const slots = activeSlots;
+
+  const inactiveZones = useMemo(() => {
+    const list: Array<{
+      id: BuilderZoneId;
+      label: string;
+      slots: typeof primarySlots;
+      scene: ZoneSceneState;
+    }> = [];
+    if (activeZone !== 'primary') {
+      list.push({
+        id: 'primary',
+        label: '1-я витрина',
+        slots: primarySlots,
+        scene: primaryScene,
+      });
+    }
+    if (activeZone !== 'secondary' && secondaryShowcase.enabled && secondarySlots.length > 0) {
+      list.push({
+        id: 'secondary',
+        label: secondaryShowcase.title || '2-я витрина',
+        slots: secondarySlots,
+        scene: secondaryScene,
+      });
+    }
+    if (activeZone !== 'avatar' && (avatarEnabled || avatarScene.layers.length > 0)) {
+      list.push({
+        id: 'avatar',
+        label: 'Аватар',
+        slots: avatarSlots,
+        scene: avatarScene,
+      });
+    }
+    return list;
+  }, [
+    activeZone,
+    primarySlots,
+    primaryScene,
+    secondaryShowcase.enabled,
+    secondaryShowcase.title,
+    secondarySlots,
+    secondaryScene,
+    avatarEnabled,
+    avatarSlots,
+    avatarScene,
+  ]);
 
   const bgDisplayHeight = useMemo(
     () => computeBgDisplayHeight(background.naturalWidth, background.naturalHeight),
@@ -365,31 +649,30 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
   );
 
   const selectedLayer = useMemo(
-    () => layers.find((l) => l.id === selectedLayerId) ?? null,
-    [layers, selectedLayerId]
+    () => activeScene.layers.find((l) => l.id === selectedLayerId) ?? null,
+    [activeScene.layers, selectedLayerId]
   );
 
-  const sceneIsAnimated = useMemo(
-    () =>
+  const sceneIsAnimated = useMemo(() => {
+    const check = (s: ZoneSceneState) =>
       isSceneAnimated({
         background,
-        frameSettings,
-        effectSettings,
-        characterAnim,
-        glitchSettings,
-        layers,
-        groupFlags,
-      }),
-    [
-      background,
-      frameSettings,
-      effectSettings,
-      characterAnim,
-      glitchSettings,
-      layers,
-      groupFlags,
-    ]
-  );
+        frameSettings: s.frameSettings,
+        effectSettings: s.effectSettings,
+        characterAnim: s.characterAnim,
+        glitchSettings: s.glitchSettings,
+        layers: s.layers,
+        groupFlags: s.groupFlags,
+      });
+    if (check(primaryScene)) return true;
+    if (secondaryShowcase.enabled && check(secondaryScene)) return true;
+    return false;
+  }, [
+    background,
+    primaryScene,
+    secondaryShowcase.enabled,
+    secondaryScene,
+  ]);
 
   const handleBgNaturalSize = useCallback((width: number, height: number) => {
     setBackground((prev) =>
@@ -534,11 +817,11 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
       saturation: 1,
     };
 
-    setLayers((prev) => [...prev, newLayer]);
+    setActiveLayers((prev) => [...prev, newLayer]);
     setSelectedLayerId(newLayer.id);
     setActiveTab('character');
 
-    if (mode === 'adaptive') {
+    if (activeZone === 'primary' && mode === 'adaptive') {
       setShowcaseHeight(
         clampShowcaseHeight((dims.height / dims.width) * STEAM_GRID.SHOWCASE_WIDTH)
       );
@@ -588,21 +871,24 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
       scaleY: 1,
       ...opts,
     };
-    setLayers((prev) => [...prev, newLayer]);
+    setActiveLayers((prev) => [...prev, newLayer]);
     setSelectedLayerId(newLayer.id);
     setActiveTab('text');
   };
 
-  const handleUpdateLayer = useCallback((id: string, patch: Partial<CanvasLayer>) => {
-    setLayers((prev) =>
-      prev.map((layer) =>
-        layer.id === id ? ({ ...layer, ...patch } as CanvasLayer) : layer
-      )
-    );
-  }, []);
+  const handleUpdateLayer = useCallback(
+    (id: string, patch: Partial<CanvasLayer>) => {
+      setActiveLayers((prev) =>
+        prev.map((layer) =>
+          layer.id === id ? ({ ...layer, ...patch } as CanvasLayer) : layer
+        )
+      );
+    },
+    [setActiveLayers]
+  );
 
   const handleMoveGroup = (id: MainLayerGroupId, direction: 'up' | 'down') => {
-    setLayerOrder((prev) => {
+    setActiveLayerOrder((prev) => {
       const idx = prev.indexOf(id);
       if (idx === -1) return prev;
       const targetIdx = direction === 'up' ? idx + 1 : idx - 1;
@@ -616,7 +902,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
 
   const handleReorderGroups = (fromId: MainLayerGroupId, toId: MainLayerGroupId) => {
     if (fromId === toId) return;
-    setLayerOrder((prev) => {
+    setActiveLayerOrder((prev) => {
       const fromIdx = prev.indexOf(fromId);
       const toIdx = prev.indexOf(toId);
       if (fromIdx === -1 || toIdx === -1) return prev;
@@ -628,14 +914,14 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
   };
 
   const handleToggleGroupVisible = (id: MainLayerGroupId) => {
-    setGroupFlags((prev) => ({
+    setActiveGroupFlags((prev) => ({
       ...prev,
       [id]: { ...prev[id], visible: !prev[id].visible },
     }));
   };
 
   const handleToggleGroupLocked = (id: MainLayerGroupId) => {
-    setGroupFlags((prev) => ({
+    setActiveGroupFlags((prev) => ({
       ...prev,
       [id]: { ...prev[id], locked: !prev[id].locked },
     }));
@@ -646,7 +932,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
   };
 
   const handleMoveLayer = (id: string, direction: 'up' | 'down') => {
-    setLayers((prev) => {
+    setActiveLayers((prev) => {
       const idx = prev.findIndex((l) => l.id === id);
       if (idx === -1) return prev;
       const targetIdx = direction === 'up' ? idx + 1 : idx - 1;
@@ -660,7 +946,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
 
   const handleReorderLayers = (fromId: string, toId: string) => {
     if (fromId === toId) return;
-    setLayers((prev) => {
+    setActiveLayers((prev) => {
       const fromIdx = prev.findIndex((l) => l.id === fromId);
       const toIdx = prev.findIndex((l) => l.id === toId);
       if (fromIdx === -1 || toIdx === -1) return prev;
@@ -672,13 +958,13 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
   };
 
   const handleToggleVisible = (id: string) => {
-    setLayers((prev) =>
+    setActiveLayers((prev) =>
       prev.map((l) => (l.id === id ? { ...l, visible: !l.visible } : l))
     );
   };
 
   const handleToggleLocked = (id: string) => {
-    setLayers((prev) =>
+    setActiveLayers((prev) =>
       prev.map((l) => (l.id === id ? { ...l, locked: !l.locked } : l))
     );
     if (selectedLayerId === id) {
@@ -687,7 +973,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
   };
 
   const handleDeleteLayer = (id: string) => {
-    setLayers((prev) => prev.filter((l) => l.id !== id));
+    setActiveLayers((prev) => prev.filter((l) => l.id !== id));
     if (selectedLayerId === id) {
       setSelectedLayerId(null);
     }
@@ -706,7 +992,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
   ) => {
     const target =
       selectedLayer ??
-      [...layers].reverse().find((l) => l.type === 'image') ??
+      [...activeScene.layers].reverse().find((l) => l.type === 'image') ??
       null;
     if (!target) return;
     const bounds = getShowcaseBounds(slots);
@@ -753,7 +1039,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
     const target =
       selectedLayer?.type === 'image'
         ? selectedLayer
-        : ([...layers].reverse().find((l) => l.type === 'image') ?? null);
+        : ([...activeScene.layers].reverse().find((l) => l.type === 'image') ?? null);
     if (!target || target.type !== 'image') return;
     handleUpdateLayer(target.id, {
       scaleX: 1,
@@ -767,10 +1053,34 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
     setExportProgress({ percent: 2, label: 'Подготовка рендера...' });
     setStatusResult(null);
     try {
+      const extraZones: Array<{
+        id: BuilderZoneId;
+        label: string;
+        slots: typeof primarySlots;
+        scene: ZoneSceneState;
+      }> = [];
+      if (secondaryShowcase.enabled && secondarySlots.length > 0) {
+        extraZones.push({
+          id: 'secondary',
+          label: secondaryShowcase.title || '2-я витрина',
+          slots: secondarySlots,
+          scene: secondaryScene,
+        });
+      }
+      if (avatarEnabled || avatarScene.layers.length > 0) {
+        extraZones.push({
+          id: 'avatar',
+          label: 'Аватар профиля (184×184)',
+          slots: avatarSlots,
+          scene: avatarScene,
+        });
+      }
+
+      const zipName = `showcaselab-${mode === 'avatar' ? 'profile' : mode}.zip`;
       const result = await exportStudioToZip({
-        slots,
-        zipFilename: `steamcraft-${mode}.zip`,
-        mode,
+        slots: primarySlots,
+        zipFilename: zipName,
+        mode: mode === 'avatar' ? 'artwork' : mode,
         workshopRows,
         background,
         bgTransform,
@@ -781,6 +1091,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
         frameSettings,
         effectSettings,
         glitchSettings,
+        extraZones,
         onProgress: (percent, label) => setExportProgress({ percent, label }),
       });
 
@@ -790,12 +1101,12 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
         isGif: result.isGif,
         files: result.files,
         text: result.isGif
-          ? `Скачан анимированный архив steamcraft-${mode}.zip (${result.files.length} GIF).${
+          ? `Скачан анимированный архив ${zipName} (${result.files.length} файл(а)).${
               overCount > 0
                 ? ` Внимание: ${overCount} файл(а) превышают лимит Steam 5 МБ.`
                 : ''
             }`
-          : `Скачан статичный архив steamcraft-${mode}.zip (${result.files.length} PNG).`,
+          : `Скачан статичный архив ${zipName} (${result.files.length} PNG).`,
       });
     } catch (err) {
       const message =
@@ -813,6 +1124,14 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
     setMode('artwork');
     setWorkshopRows(1);
     setShowcaseHeight(STEAM_GRID.DEFAULT_HEIGHT);
+    setSecondaryShowcase({
+      enabled: false,
+      mode: 'featured',
+      height: 340,
+      gapY: 92,
+      workshopRows: 1,
+      title: 'Витрина скриншотов',
+    });
     setBackground(createInitialBackground());
     setBgTransform({ x: 0, y: 0, zoom: 1 });
     setLayers([]);
@@ -823,6 +1142,11 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
     setFrameSettings(createInitialFrameSettings());
     setEffectSettings(createInitialEffectSettings());
     setGlitchSettings(createInitialGlitchSettings());
+    setSecondaryScene(createEmptyZoneScene());
+    setAvatarScene(createEmptyZoneScene());
+    setAvatarEnabled(false);
+    setSteamAvatar(null);
+    setActiveZone('primary');
     setFrameId('none');
     setFrameColor('#66c0f4');
     setFrameOpacity(0.9);
@@ -857,9 +1181,16 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
           <StudioLeftPanel
             activeTab={activeTab}
             onTabChange={setActiveTab}
+            activeZone={activeZone}
+            steamAvatar={steamAvatar ?? null}
+            onSelectSteamAvatar={(avatar) => {
+              setSteamAvatar(avatar);
+              setAvatarEnabled(true);
+            }}
+            onClearSteamAvatar={() => setSteamAvatar(null)}
             background={background}
             bgTransform={bgTransform}
-            bgLocked={groupFlags.background.locked}
+            bgLocked={activeScene.groupFlags.background.locked}
             isVideoPlaying={isVideoPlaying}
             onToggleVideoPlay={() => setIsVideoPlaying((p) => !p)}
             onSelectDbBackground={handleSelectDbBackground}
@@ -870,7 +1201,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
               setBgTransform((prev) => ({ ...prev, ...patch }))
             }
             onResetBgTransform={() => setBgTransform({ x: 0, y: 0, zoom: 1 })}
-            layers={layers}
+            layers={activeScene.layers}
             onUploadImageLayer={handleUploadImageLayer}
             onAddImageLayerUrl={handleAddImageLayerUrl}
             onAddTextLayer={handleAddTextLayer}
@@ -878,27 +1209,16 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
             onUpdateLayer={handleUpdateLayer}
             onAlignSelectedLayer={handleAlignSelectedLayer}
             onResetSelectedImageSize={handleResetSelectedImageSize}
-            characterAnim={characterAnim}
-            onChangeCharacterAnim={(patch) =>
-              setCharacterAnim((prev) => ({ ...prev, ...patch }))
-            }
-            frameSettings={frameSettings}
-            onChangeFrameSettings={(patch) => {
-              setFrameSettings((prev) => ({ ...prev, ...patch }));
-              if (patch.assetId) setFrameId('none');
-            }}
-            onResetFrameSettings={() => setFrameSettings(createInitialFrameSettings())}
-            effectSettings={effectSettings}
-            onChangeEffectSettings={(patch) =>
-              setEffectSettings((prev) => ({ ...prev, ...patch }))
-            }
-            onResetEffectSettings={() =>
-              setEffectSettings(createInitialEffectSettings())
-            }
-            glitchSettings={glitchSettings}
-            onChangeGlitchSettings={(patch) =>
-              setGlitchSettings((prev) => ({ ...prev, ...patch }))
-            }
+            characterAnim={activeScene.characterAnim}
+            onChangeCharacterAnim={updateActiveCharacterAnim}
+            frameSettings={activeScene.frameSettings}
+            onChangeFrameSettings={updateActiveFrameSettings}
+            onResetFrameSettings={resetActiveFrameSettings}
+            effectSettings={activeScene.effectSettings}
+            onChangeEffectSettings={updateActiveEffectSettings}
+            onResetEffectSettings={resetActiveEffectSettings}
+            glitchSettings={activeScene.glitchSettings}
+            onChangeGlitchSettings={updateActiveGlitchSettings}
           />
         </div>
 
@@ -1089,33 +1409,132 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
             </div>
           )}
 
+          {/* Unified Zone Selector: edit Primary, independent Secondary, and background-synced Avatar in ONE Constructor */}
+          <div className="flex flex-wrap items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#0d0d0f] p-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveZone('primary');
+                setSelectedLayerId(null);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                activeZone === 'primary'
+                  ? 'bg-white text-[#0d0d0f] font-semibold'
+                  : 'text-[#a1a1aa] hover:bg-white/[0.06] hover:text-white'
+              }`}
+            >
+              <span>1-я витрина</span>
+              <span className="font-mono text-[10px] opacity-70">{layers.length}</span>
+            </button>
+
+            <div className="inline-flex items-center rounded-lg bg-white/[0.03] p-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!secondaryShowcase.enabled) {
+                    setSecondaryShowcase((prev) => ({ ...prev, enabled: true }));
+                  }
+                  setActiveZone('secondary');
+                  setSelectedLayerId(null);
+                  setViewMode('full');
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  activeZone === 'secondary'
+                    ? 'bg-[#66c0f4] text-[#0d0d0f] font-semibold'
+                    : secondaryShowcase.enabled
+                    ? 'text-[#9bd6f8] hover:text-white'
+                    : 'text-[#a1a1aa] hover:text-white'
+                }`}
+                title="Независимые слои, персонаж, текст, рамка и эффекты для 2-й витрины"
+              >
+                <span>2-я витрина</span>
+                <span className="font-mono text-[10px] opacity-75">
+                  {secondaryShowcase.enabled ? secondaryScene.layers.length : 'выкл'}
+                </span>
+              </button>
+              {secondaryShowcase.enabled && (
+                <button
+                  type="button"
+                  title="Отключить 2-ю витрину"
+                  onClick={() => {
+                    setSecondaryShowcase((prev) => ({ ...prev, enabled: false }));
+                    if (activeZone === 'secondary') setActiveZone('primary');
+                  }}
+                  className="px-1.5 text-[#71717a] hover:text-white cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+
+            <div className="inline-flex items-center rounded-lg bg-white/[0.03] p-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setAvatarEnabled(true);
+                  setActiveZone('avatar');
+                  setActiveTab('background');
+                  setSelectedLayerId(null);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  activeZone === 'avatar'
+                    ? 'bg-[#a78bfa] text-[#0d0d0f] font-semibold'
+                    : avatarEnabled || avatarScene.layers.length > 0
+                    ? 'text-[#ddd6fe] hover:text-white'
+                    : 'text-[#a1a1aa] hover:text-white'
+                }`}
+                title="Аватар 184×184 на том же фоне Steam со своими слоями, текстом и эффектами"
+              >
+                <span>Аватар 184×184</span>
+                <span className="font-mono text-[10px] opacity-75">
+                  {avatarEnabled || avatarScene.layers.length > 0 ? avatarScene.layers.length : 'выкл'}
+                </span>
+              </button>
+              {(avatarEnabled || avatarScene.layers.length > 0) && (
+                <button
+                  type="button"
+                  title="Отключить кастомный аватар"
+                  onClick={() => {
+                    setAvatarEnabled(false);
+                    if (activeZone === 'avatar') setActiveZone('primary');
+                  }}
+                  className="px-1.5 text-[#71717a] hover:text-white cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          </div>
+
           {/* Centered Capsule Mode Tabs + Quick Steam Alignment Toggles */}
           <div className="flex flex-wrap items-center justify-center gap-2">
-            <div
-              role="tablist"
-              aria-label="Режимы витрин Steam"
-              className="flex flex-wrap items-center justify-center gap-1 rounded-full border border-white/[0.08] bg-[#0d0d0f] p-1"
-            >
-              {SHOWCASE_MODES.map((m) => {
-                const isActive = mode === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    onClick={() => setMode(m.id)}
-                    className={`rounded-full px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      isActive
-                        ? 'bg-white text-[#0d0d0f] font-semibold shadow-sm'
-                        : 'text-[#a1a1aa] hover:text-white'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                );
-              })}
-            </div>
+            {activeZone === 'primary' && (
+              <div
+                role="tablist"
+                aria-label="Режимы витрин Steam"
+                className="flex flex-wrap items-center justify-center gap-1 rounded-full border border-white/[0.08] bg-[#0d0d0f] p-1"
+              >
+                {SHOWCASE_MODES.filter((m) => m.id !== 'avatar').map((m) => {
+                  const isActive = (mode === 'avatar' ? 'artwork' : mode) === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() => setMode(m.id)}
+                      className={`rounded-full px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        isActive
+                          ? 'bg-white text-[#0d0d0f] font-semibold shadow-sm'
+                          : 'text-[#a1a1aa] hover:text-white'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             <div className="flex items-center gap-1 rounded-full border border-white/[0.08] bg-[#0d0d0f] p-1">
               <button
@@ -1156,6 +1575,73 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
               </button>
             </div>
           </div>
+
+          {/* Secondary stacked showcase configuration bar */}
+          {secondaryShowcase.enabled && activeZone === 'secondary' && (
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[#66c0f4]/25 bg-[#66c0f4]/[0.06] px-3 py-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-[#9bd6f8]">2-я витрина:</span>
+                <select
+                  value={secondaryShowcase.mode}
+                  onChange={(e) =>
+                    setSecondaryShowcase((prev) => ({
+                      ...prev,
+                      mode: e.target.value as SecondaryShowcaseMode,
+                    }))
+                  }
+                  className="rounded-lg border border-white/[0.12] bg-[#0d0d0f] px-2 py-1 text-[11px] text-white focus:border-[#66c0f4] focus:outline-none"
+                >
+                  <option value="featured">Избранная (630 px)</option>
+                  <option value="artwork">Иллюстрации (506+100)</option>
+                  <option value="triple">Тройная (100+414+100)</option>
+                  <option value="workshop">Мастерская (5×119)</option>
+                </select>
+                <label className="inline-flex items-center gap-1.5 text-[#c4c4c4]">
+                  <span>Высота</span>
+                  <input
+                    type="number"
+                    min={120}
+                    max={900}
+                    step={10}
+                    value={secondaryShowcase.height}
+                    onChange={(e) =>
+                      setSecondaryShowcase((prev) => ({
+                        ...prev,
+                        height: Math.max(120, Math.min(900, Number(e.target.value) || 340)),
+                      }))
+                    }
+                    className="w-16 rounded-md border border-white/[0.12] bg-[#0d0d0f] px-1.5 py-0.5 text-right font-mono tabular-nums text-white"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-[#c4c4c4]">
+                  <span>Отступ Y</span>
+                  <input
+                    type="number"
+                    min={20}
+                    max={240}
+                    step={2}
+                    value={secondaryShowcase.gapY}
+                    onChange={(e) =>
+                      setSecondaryShowcase((prev) => ({
+                        ...prev,
+                        gapY: Math.max(20, Math.min(240, Number(e.target.value) || 92)),
+                      }))
+                    }
+                    className="w-14 rounded-md border border-white/[0.12] bg-[#0d0d0f] px-1.5 py-0.5 text-right font-mono tabular-nums text-white"
+                  />
+                </label>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setSecondaryShowcase((prev) => ({ ...prev, enabled: false }))
+                }
+                className="text-[#a1a1aa] hover:text-white cursor-pointer"
+              >
+                Убрать
+              </button>
+            </div>
+          )}
 
           {/* Export progress bar */}
           {exportProgress && (
@@ -1237,37 +1723,68 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
               setBgTransform((prev) => ({ ...prev, ...patch }))
             }
             isVideoPlaying={isVideoPlaying}
-            slots={slots}
-            layers={layers}
+            slots={activeSlots}
+            layers={activeScene.layers}
             selectedLayerId={selectedLayerId}
             onSelectLayer={(id) => {
               setSelectedLayerId(id);
-              const found = layers.find((l) => l.id === id);
+              const found = activeScene.layers.find((l) => l.id === id);
               if (found?.type === 'text') setActiveTab('text');
               if (found?.type === 'image') setActiveTab('character');
             }}
             onUpdateLayer={handleUpdateLayer}
             onBgNaturalSize={handleBgNaturalSize}
-            layerOrder={layerOrder}
-            groupFlags={groupFlags}
-            characterAnim={characterAnim}
-            frameSettings={frameSettings}
-            effectSettings={effectSettings}
-            glitchSettings={glitchSettings}
-            frameId={frameId}
-            frameColor={frameColor}
-            frameOpacity={frameOpacity}
+            layerOrder={activeScene.layerOrder}
+            groupFlags={activeScene.groupFlags}
+            characterAnim={activeScene.characterAnim}
+            frameSettings={activeScene.frameSettings}
+            effectSettings={activeScene.effectSettings}
+            glitchSettings={activeScene.glitchSettings}
+            frameId={activeZone === 'primary' ? frameId : 'none'}
+            frameColor={activeZone === 'primary' ? frameColor : activeScene.frameSettings.color}
+            frameOpacity={activeZone === 'primary' ? frameOpacity : activeScene.frameSettings.frameOpacity / 100}
             showMaskOverlay={showMaskOverlay}
             showSteamProfileOverlay={showSteamProfileOverlay}
             viewMode={viewMode}
-            showcaseHeight={showcaseHeight}
-            activeTab={activeTab}
-            onChangeEffectSettings={(patch) =>
-              setEffectSettings((prev) => ({ ...prev, ...patch }))
+            showcaseHeight={
+              activeZone === 'secondary' ? secondaryShowcase.height : showcaseHeight
             }
+            allowVerticalResize={
+              (activeZone === 'primary' && mode !== 'adaptive' && mode !== 'avatar') ||
+              activeZone === 'secondary'
+            }
+            onChangeShowcaseHeight={(h) => {
+              if (activeZone === 'secondary') {
+                setSecondaryShowcase((prev) => ({
+                  ...prev,
+                  height: Math.max(120, Math.min(900, Math.round(h))),
+                }));
+              } else {
+                setShowcaseHeight(clampShowcaseHeight(h));
+              }
+            }}
+            primaryTitle={
+              mode === 'workshop'
+                ? 'Витрина мастерской'
+                : mode === 'featured' || mode === 'adaptive'
+                ? 'Избранная иллюстрация'
+                : mode === 'triple'
+                ? 'Тройная витрина иллюстраций'
+                : 'Витрина иллюстраций'
+            }
+            secondaryTitle={secondaryShowcase.title}
+            secondaryShowcaseSlots={secondarySlots}
+            activeZoneId={activeZone}
+            inactiveZones={inactiveZones}
+            onSelectZone={(z) => {
+              setActiveZone(z);
+              setSelectedLayerId(null);
+            }}
+            activeTab={activeTab}
+            onChangeEffectSettings={updateActiveEffectSettings}
           />
 
-          {/* Subtle unboxed meta footer */}
+          {/* Subtle unboxed meta footer + quick height input */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] font-mono tabular-nums text-[#71717a]">
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
               <span>{STEAM_GRID.BG_WIDTH}×{bgDisplayHeight} px</span>
@@ -1279,9 +1796,26 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                   .map((s) => `${s.width}×${s.height}`)
                   .join(' + ')}
               </span>
+              {mode !== 'avatar' && mode !== 'adaptive' && (
+                <>
+                  <span>·</span>
+                  <button
+                    type="button"
+                    onClick={handleFitHeightToBg}
+                    className="font-sans text-[11px] text-[#66c0f4] hover:text-white cursor-pointer"
+                    title="Подогнать высоту витрины под низ текущего фона Steam"
+                  >
+                    Высота как фон
+                  </button>
+                </>
+              )}
             </div>
-            <span className={sceneIsAnimated ? 'text-white' : ''}>
-              {sceneIsAnimated ? 'Экспорт: GIF (анимация)' : 'Экспорт: PNG (статика)'}
+            <span className={activeZone === 'avatar' ? 'text-[#66c0f4]' : sceneIsAnimated ? 'text-white' : ''}>
+              {activeZone === 'avatar'
+                ? 'Аватар: PNG (статика 184×184)'
+                : sceneIsAnimated
+                ? 'Экспорт: GIF (анимация)'
+                : 'Экспорт: PNG (статика)'}
             </span>
           </div>
         </div>
@@ -1290,18 +1824,18 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
         <div className="order-3">
           <StudioLayersPanel
             background={background}
-            layerOrder={layerOrder}
-            groupFlags={groupFlags}
+            layerOrder={activeScene.layerOrder}
+            groupFlags={activeScene.groupFlags}
             onMoveGroup={handleMoveGroup}
             onReorderGroups={handleReorderGroups}
             onToggleGroupVisible={handleToggleGroupVisible}
             onToggleGroupLocked={handleToggleGroupLocked}
             onSelectGroupTab={handleSelectGroupTab}
-            layers={layers}
+            layers={activeScene.layers}
             selectedLayerId={selectedLayerId}
             onSelectLayer={(id) => {
               setSelectedLayerId(id);
-              const found = layers.find((l) => l.id === id);
+              const found = activeScene.layers.find((l) => l.id === id);
               if (found?.type === 'text') setActiveTab('text');
               if (found?.type === 'image') setActiveTab('character');
             }}

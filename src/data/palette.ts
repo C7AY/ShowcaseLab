@@ -65,6 +65,6 @@ export function extractSteamPointsShopUrl(url: string): {
   if (!appId) return { appId: null, pointsShopUrl: null };
   return {
     appId,
-    pointsShopUrl: `https://store.steampowered.com/points/shop/app/${appId}`,
+    pointsShopUrl: `https://store.steampowered.com/points/shop/app/${appId}/cluster/5`,
   };
 }

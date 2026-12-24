@@ -467,11 +467,13 @@ export async function sliceMediaToGifZip(
     const bytes = item.encoder.bytes();
     const blob = new Blob([new Uint8Array(bytes)], { type: 'image/gif' });
     const url = URL.createObjectURL(blob);
-    zip.file(item.slot.filename, blob);
+    const rawName = item.slot.filename.replace(/\.(png|jpe?g|webp)$/i, '.gif');
+    const gifFilename = /\.gif$/i.test(rawName) ? rawName : `${rawName}.gif`;
+    zip.file(gifFilename, blob);
     results.push({
       id: item.slot.id,
       label: item.slot.label,
-      filename: item.slot.filename,
+      filename: gifFilename,
       width: item.canvas.width,
       height: item.canvas.height,
       sizeBytes: blob.size,
@@ -481,7 +483,7 @@ export async function sliceMediaToGifZip(
   }
 
   const readme = [
-    'SteamCraft — GIF Мастерская',
+    'ShowCaseLab — GIF Мастерская',
     '',
     `Кадров: ${frameCount} · FPS: ${fps} · Интервал: ${startSec.toFixed(1)}–${endSec.toFixed(1)} с`,
     'Слоты:',

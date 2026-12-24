@@ -70,7 +70,7 @@ export function Sidebar({
         >
           <BrandMark />
           <span className="font-display text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0">
-            SteamCraft
+            ShowCaseLab
           </span>
         </button>
 

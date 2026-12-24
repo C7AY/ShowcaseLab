@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { BuilderDraft, ImageLayer, TextLayer } from '../../types/builder';
+import type {
+  BuilderDraft,
+  ImageLayer,
+  SlotRect,
+  TextLayer,
+  ZoneSceneState,
+} from '../../types/builder';
 import {
   DEFAULT_GROUP_FLAGS,
   DEFAULT_LAYER_ORDER,
@@ -25,6 +31,12 @@ interface LiveDraftShowcaseProps {
   draft: BuilderDraft;
   /** Render only the 184x184 avatar slot if true */
   avatarOnly?: boolean;
+  /** Optional explicit slot list (e.g., secondary stacked showcase) */
+  slotsOverride?: SlotRect[];
+  /** Optional independent scene state (layers, frame, effects, glitch) for this zone */
+  sceneOverride?: ZoneSceneState;
+  /** Shared HTMLVideoElement owned by parent Preview so background & cutouts stay 100% frame-synced */
+  sharedBgVideo?: HTMLVideoElement | null;
   /** Optional className applied to canvas wrapper */
   className?: string;
 }
@@ -69,17 +81,30 @@ function loadVideo(src: string | null | undefined): HTMLVideoElement | null {
 export function LiveDraftShowcase({
   draft,
   avatarOnly = false,
+  slotsOverride,
+  sceneOverride,
+  sharedBgVideo = null,
   className = '',
 }: LiveDraftShowcaseProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [assetsReady, setAssetsReady] = useState(0);
 
+  const activeLayers = sceneOverride?.layers ?? draft.layers;
+  const activeLayerOrder = sceneOverride?.layerOrder ?? draft.layerOrder;
+  const activeGroupFlags = sceneOverride?.groupFlags ?? draft.groupFlags;
+  const activeCharAnim = sceneOverride?.characterAnim ?? draft.characterAnim;
+  const activeFrameSettings = sceneOverride?.frameSettings ?? draft.frameSettings;
+  const activeEffectSettings = sceneOverride?.effectSettings ?? draft.effectSettings;
+  const activeGlitchSettings = sceneOverride?.glitchSettings ?? draft.glitchSettings;
+
   const slots = useMemo(
     () =>
-      avatarOnly
-        ? getShowcaseSlots('avatar', STEAM_GRID.AVATAR_SIZE, 1)
-        : getShowcaseSlots(draft.mode, draft.showcaseHeight, draft.workshopRows),
-    [avatarOnly, draft.mode, draft.showcaseHeight, draft.workshopRows]
+      slotsOverride && slotsOverride.length > 0
+        ? slotsOverride
+        : avatarOnly
+          ? getShowcaseSlots('avatar', STEAM_GRID.AVATAR_SIZE, 1)
+          : getShowcaseSlots(draft.mode, draft.showcaseHeight, draft.workshopRows),
+    [slotsOverride, avatarOnly, draft.mode, draft.showcaseHeight, draft.workshopRows]
   );
 
   const bounds = useMemo(() => getShowcaseBounds(slots), [slots]);
@@ -113,28 +138,29 @@ export function LiveDraftShowcase({
     prev.shimmerVideo?.pause();
     prev.fxVideo?.pause();
 
-    const bgVideo = draft.background.isVideo ? loadVideo(draft.background.url) : null;
+    const ownBgVideo =
+      draft.background.isVideo && !sharedBgVideo ? loadVideo(draft.background.url) : null;
     const shimmerVideo =
-      draft.frameSettings?.type === 'animated'
-        ? loadVideo(draft.frameSettings.shimmerUrl)
+      activeFrameSettings?.type === 'animated'
+        ? loadVideo(activeFrameSettings.shimmerUrl)
         : null;
     const fxVideo =
-      draft.effectSettings?.isVideo ? loadVideo(draft.effectSettings.assetUrl) : null;
+      activeEffectSettings?.isVideo ? loadVideo(activeEffectSettings.assetUrl) : null;
 
     Promise.all([
       draft.background.isVideo ? Promise.resolve(null) : loadImg(draft.background.url),
-      loadImg(draft.frameSettings?.assetUrl),
-      draft.effectSettings?.isVideo
+      loadImg(activeFrameSettings?.assetUrl),
+      activeEffectSettings?.isVideo
         ? Promise.resolve(null)
-        : loadImg(draft.effectSettings?.assetUrl),
+        : loadImg(activeEffectSettings?.assetUrl),
       Promise.all(
-        draft.layers
+        activeLayers
           .filter((l): l is ImageLayer => l.type === 'image' && l.visible)
           .map(async (l) => [l.id, await loadImg(l.src)] as const)
       ),
     ]).then(([bgImg, frameImg, fxImg, imgPairs]) => {
       if (cancelled) {
-        bgVideo?.pause();
+        ownBgVideo?.pause();
         shimmerVideo?.pause();
         fxVideo?.pause();
         return;
@@ -145,7 +171,7 @@ export function LiveDraftShowcase({
       }
       mediaRef.current = {
         bgImg,
-        bgVideo,
+        bgVideo: sharedBgVideo ?? ownBgVideo,
         frameImg,
         shimmerVideo,
         fxImg,
@@ -157,19 +183,20 @@ export function LiveDraftShowcase({
 
     return () => {
       cancelled = true;
-      bgVideo?.pause();
+      ownBgVideo?.pause();
       shimmerVideo?.pause();
       fxVideo?.pause();
     };
   }, [
     draft.background.url,
     draft.background.isVideo,
-    draft.frameSettings?.assetUrl,
-    draft.frameSettings?.type,
-    draft.frameSettings?.shimmerUrl,
-    draft.effectSettings?.assetUrl,
-    draft.effectSettings?.isVideo,
-    draft.layers,
+    sharedBgVideo,
+    activeFrameSettings?.assetUrl,
+    activeFrameSettings?.type,
+    activeFrameSettings?.shimmerUrl,
+    activeEffectSettings?.assetUrl,
+    activeEffectSettings?.isVideo,
+    activeLayers,
   ]);
 
   useEffect(() => {
@@ -228,15 +255,15 @@ export function LiveDraftShowcase({
     }
 
     const layerOrder =
-      draft.layerOrder && draft.layerOrder.length === 4
-        ? draft.layerOrder
+      activeLayerOrder && activeLayerOrder.length === 4
+        ? activeLayerOrder
         : DEFAULT_LAYER_ORDER;
-    const groupFlags = draft.groupFlags ?? DEFAULT_GROUP_FLAGS;
+    const groupFlags = activeGroupFlags ?? DEFAULT_GROUP_FLAGS;
     const bgTransform = draft.bgTransform ?? { x: 0, y: 0, zoom: 1 };
-    const charAnim = draft.characterAnim ?? { mode: 'none', speed: 1, amplitude: 1 };
-    const frameSettings = draft.frameSettings;
-    const effectSettings = draft.effectSettings;
-    const glitchSettings = draft.glitchSettings ?? {
+    const charAnim = activeCharAnim ?? { mode: 'none', speed: 1, amplitude: 1 };
+    const frameSettings = activeFrameSettings;
+    const effectSettings = activeEffectSettings;
+    const glitchSettings = activeGlitchSettings ?? {
       mode: 'off' as const,
       target: 'all' as const,
       strength: 0,
@@ -261,7 +288,8 @@ export function LiveDraftShowcase({
         gCtx.scale(dpr, dpr);
 
         if (groupId === 'background') {
-          const bgSrc: CanvasImageSource | null = media.bgVideo ?? media.bgImg;
+          const bgSrc: CanvasImageSource | null =
+            sharedBgVideo ?? media.bgVideo ?? media.bgImg;
           if (
             bgSrc &&
             (!(bgSrc instanceof HTMLVideoElement) || bgSrc.readyState >= 2)
@@ -299,7 +327,7 @@ export function LiveDraftShowcase({
             gCtx.scale(animOff.dScaleX, animOff.dScaleY);
             gCtx.translate(-cx, -cy);
 
-            for (const layer of draft.layers) {
+            for (const layer of activeLayers) {
               if (!layer.visible) continue;
               if (filterType && layer.type !== filterType) continue;
               gCtx.save();
@@ -360,7 +388,7 @@ export function LiveDraftShowcase({
               tCtx.rotate((animOff.dRot * Math.PI) / 180);
               tCtx.scale(animOff.dScaleX, animOff.dScaleY);
               tCtx.translate(-cx, -cy);
-              for (const layer of draft.layers) {
+              for (const layer of activeLayers) {
                 if (!layer.visible || layer.type !== 'text') continue;
                 const tx = layer as TextLayer;
                 tCtx.save();
@@ -477,7 +505,21 @@ export function LiveDraftShowcase({
     rafId = requestAnimationFrame(tick);
 
     return () => cancelAnimationFrame(rafId);
-  }, [draft, slots, bounds, bgDispH, assetsReady]);
+  }, [
+    draft,
+    slots,
+    bounds,
+    bgDispH,
+    assetsReady,
+    sharedBgVideo,
+    activeLayers,
+    activeLayerOrder,
+    activeGroupFlags,
+    activeCharAnim,
+    activeFrameSettings,
+    activeEffectSettings,
+    activeGlitchSettings,
+  ]);
 
   return (
     <div className={className}>

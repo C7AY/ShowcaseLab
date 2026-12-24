@@ -6,7 +6,6 @@ import {
   Minimize2,
   Scissors,
   Type,
-  UserSquare2,
   Video,
   Wrench,
 } from 'lucide-react';
@@ -21,8 +20,8 @@ export const NAVIGATION_ITEMS: NavItem[] = [
   },
   {
     id: 'gif-workshop',
-    label: 'GIF Мастерская',
-    description: 'Нарезка видео и GIF на слоты',
+    label: 'Нарезка медиа',
+    description: 'Нарезка видео, GIF и картинок без фона',
     icon: Scissors,
   },
   {
@@ -36,13 +35,6 @@ export const NAVIGATION_ITEMS: NavItem[] = [
     label: 'Инструменты',
     icon: Wrench,
     children: [
-      {
-        id: 'tool-avatar',
-        label: 'Аватарка с ником',
-        description: 'Генерация аватара и рамки профиля',
-        icon: UserSquare2,
-        section: 'Инструменты',
-      },
       {
         id: 'tool-video',
         label: 'Витрина видео',

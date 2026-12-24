@@ -381,6 +381,9 @@ export function AvatarMakerPage() {
   const handleSelectPresetBg = (url: string, name: string) => {
     setErrorMsg(null);
     const img = new window.Image();
+    if (/^https?:\/\//i.test(url)) {
+      img.crossOrigin = 'anonymous';
+    }
     img.onload = () => {
       setSourceImg(img);
       setSourceGif(null);

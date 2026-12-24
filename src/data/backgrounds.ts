@@ -13,8 +13,12 @@ export interface SteamBackgroundItem {
   fullUrl: string;
   /** Direct Steam CDN video URL when type === 'animated' */
   videoUrl?: string;
+  /** Steam Points Shop URL pointing directly to Profile Backgrounds (/cluster/5) */
   pointsShopUrl: string;
+  /** Steam Community Market search URL for this background */
   marketUrl: string;
+  /** True when the item is a non-Points-Shop-exclusive game background that may be traded on Market */
+  marketable?: boolean;
   pricePoints: number;
   dominantColor: string;
   tags: string[];
@@ -32,6 +36,7 @@ interface RawBgEntry {
   videoUrl?: string;
   pointsShopUrl: string;
   marketUrl: string;
+  marketable?: boolean;
   pricePoints?: number;
   dominantColor?: string;
   tags?: string[];
@@ -46,6 +51,7 @@ export const STEAM_BACKGROUNDS: SteamBackgroundItem[] = (
     const staticPoster = item.previewUrl;
     const videoUrl =
       item.videoUrl || (/\.(webm|mp4|mov)(\?|#|$)/i.test(item.fullUrl) ? item.fullUrl : undefined);
+    const normalizedPointsUrl = item.pointsShopUrl.replace(/\/cluster\/3\b/i, '/cluster/5');
 
     return {
       id: item.id,
@@ -55,8 +61,9 @@ export const STEAM_BACKGROUNDS: SteamBackgroundItem[] = (
       previewUrl: staticPoster,
       fullUrl: isAnimated ? videoUrl || item.fullUrl : staticPoster,
       videoUrl,
-      pointsShopUrl: item.pointsShopUrl,
+      pointsShopUrl: normalizedPointsUrl,
       marketUrl: item.marketUrl,
+      marketable: typeof item.marketable === 'boolean' ? item.marketable : !isAnimated,
       pricePoints: typeof item.pricePoints === 'number' ? item.pricePoints : isAnimated ? 2000 : 500,
       dominantColor: item.dominantColor ?? '#1b2838',
       tags: item.tags ?? [],

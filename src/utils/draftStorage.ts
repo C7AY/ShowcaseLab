@@ -1,5 +1,11 @@
 import { del, get, set } from 'idb-keyval';
-import type { BuilderDraft, CanvasLayer, ImageLayer, TextLayer } from '../types/builder';
+import type {
+  BuilderDraft,
+  CanvasLayer,
+  ImageLayer,
+  TextLayer,
+  ZoneSceneState,
+} from '../types/builder';
 
 const DRAFT_KEY = 'steamcraft-builder-draft-v1';
 
@@ -9,10 +15,73 @@ let pendingSavePromise: Promise<void> | null = null;
 
 type SerializedLayer = (Omit<ImageLayer, 'src'> & { src?: string }) | TextLayer;
 
-interface SerializedDraft extends Omit<BuilderDraft, 'background' | 'layers'> {
+interface SerializedZoneScene extends Omit<ZoneSceneState, 'layers'> {
+  layers: SerializedLayer[];
+}
+
+interface SerializedDraft
+  extends Omit<
+    BuilderDraft,
+    'background' | 'layers' | 'secondaryScene' | 'avatarScene'
+  > {
   background: Omit<BuilderDraft['background'], 'url'> & { url?: string };
   layers: SerializedLayer[];
+  secondaryScene?: SerializedZoneScene;
+  avatarScene?: SerializedZoneScene;
   updatedAt: number;
+}
+
+function serializeLayers(layers: CanvasLayer[]): SerializedLayer[] {
+  return layers.map((layer) => {
+    if (layer.type === 'image') {
+      return {
+        ...layer,
+        src: layer.localBlob ? undefined : layer.src,
+      };
+    }
+    return layer;
+  });
+}
+
+function deserializeLayers(
+  layers: SerializedLayer[],
+  createdObjectUrls: string[]
+): CanvasLayer[] {
+  return layers.map((layer) => {
+    if (layer.type === 'image') {
+      let src = layer.src ?? '';
+      if (layer.localBlob) {
+        src = URL.createObjectURL(layer.localBlob);
+        createdObjectUrls.push(src);
+      }
+      return {
+        ...layer,
+        src,
+      };
+    }
+    return layer;
+  });
+}
+
+function serializeZoneScene(
+  scene?: ZoneSceneState
+): SerializedZoneScene | undefined {
+  if (!scene) return undefined;
+  return {
+    ...scene,
+    layers: serializeLayers(scene.layers),
+  };
+}
+
+function deserializeZoneScene(
+  scene: SerializedZoneScene | undefined,
+  createdObjectUrls: string[]
+): ZoneSceneState | undefined {
+  if (!scene) return undefined;
+  return {
+    ...scene,
+    layers: deserializeLayers(scene.layers ?? [], createdObjectUrls),
+  };
 }
 
 /**
@@ -45,22 +114,13 @@ export async function saveBuilderDraft(draft: BuilderDraft): Promise<void> {
     naturalHeight: draft.background.naturalHeight,
   };
 
-  const serializedLayers = draft.layers.map((layer) => {
-    if (layer.type === 'image') {
-      return {
-        ...layer,
-        src: layer.localBlob ? undefined : layer.src,
-      };
-    }
-    return layer;
-  });
-
   const payload: SerializedDraft = {
     mode: draft.mode,
     workshopRows: draft.workshopRows,
     showcaseHeight: draft.showcaseHeight,
+    secondaryShowcase: draft.secondaryShowcase,
     background: serializedBg,
-    layers: serializedLayers,
+    layers: serializeLayers(draft.layers),
     frameId: draft.frameId,
     frameColor: draft.frameColor,
     frameOpacity: draft.frameOpacity,
@@ -71,6 +131,10 @@ export async function saveBuilderDraft(draft: BuilderDraft): Promise<void> {
     frameSettings: draft.frameSettings,
     effectSettings: draft.effectSettings,
     glitchSettings: draft.glitchSettings,
+    secondaryScene: serializeZoneScene(draft.secondaryScene),
+    avatarEnabled: draft.avatarEnabled,
+    avatarScene: serializeZoneScene(draft.avatarScene),
+    steamAvatar: draft.steamAvatar ?? null,
     updatedAt: Date.now(),
   };
 
@@ -100,30 +164,16 @@ export async function loadBuilderDraft(): Promise<{
     createdObjectUrls.push(bgUrl);
   }
 
-  const layers: CanvasLayer[] = saved.layers.map((layer) => {
-    if (layer.type === 'image') {
-      let src = layer.src ?? '';
-      if (layer.localBlob) {
-        src = URL.createObjectURL(layer.localBlob);
-        createdObjectUrls.push(src);
-      }
-      return {
-        ...layer,
-        src,
-      };
-    }
-    return layer;
-  });
-
   const restored: BuilderDraft = {
     mode: saved.mode,
     workshopRows: saved.workshopRows,
     showcaseHeight: saved.showcaseHeight,
+    secondaryShowcase: saved.secondaryShowcase,
     background: {
       ...saved.background,
       url: bgUrl,
     },
-    layers,
+    layers: deserializeLayers(saved.layers ?? [], createdObjectUrls),
     frameId: saved.frameId,
     frameColor: saved.frameColor,
     frameOpacity: saved.frameOpacity,
@@ -134,6 +184,10 @@ export async function loadBuilderDraft(): Promise<{
     frameSettings: saved.frameSettings,
     effectSettings: saved.effectSettings,
     glitchSettings: saved.glitchSettings,
+    secondaryScene: deserializeZoneScene(saved.secondaryScene, createdObjectUrls),
+    avatarEnabled: saved.avatarEnabled,
+    avatarScene: deserializeZoneScene(saved.avatarScene, createdObjectUrls),
+    steamAvatar: saved.steamAvatar ?? null,
   };
 
   return {

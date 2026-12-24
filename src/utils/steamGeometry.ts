@@ -1,4 +1,9 @@
-import type { ShowcaseMode, SlotRect, WorkshopRows } from '../types/builder';
+import type {
+  SecondaryShowcaseConfig,
+  ShowcaseMode,
+  SlotRect,
+  WorkshopRows,
+} from '../types/builder';
 
 /** Exact Steam profile geometry relative to a 1920px wide background */
 export const STEAM_GRID = {
@@ -218,4 +223,30 @@ export function getShowcaseBounds(slots: SlotRect[]) {
     width: maxX - minX,
     height: maxY - minY,
   };
+}
+
+/**
+ * Generates slots for an optional second stacked Steam showcase directly beneath the primary showcase,
+ * keeping exact pixel alignment with the same 1920px Steam background.
+ */
+export function getSecondaryShowcaseSlots(
+  primarySlots: SlotRect[],
+  secondary?: SecondaryShowcaseConfig
+): SlotRect[] {
+  if (!secondary?.enabled || primarySlots.length === 0) return [];
+  const primaryBottom = Math.max(...primarySlots.map((s) => s.y + s.height));
+  const gap = Math.max(20, Math.min(240, Math.round(secondary.gapY)));
+  const clampedH = Math.max(120, Math.min(1000, Math.round(secondary.height)));
+  const baseSlots = getShowcaseSlots(secondary.mode, clampedH, secondary.workshopRows);
+  const baseTop = Math.min(...baseSlots.map((s) => s.y));
+  const targetTop = primaryBottom + gap;
+  const shiftY = targetTop - baseTop;
+
+  return baseSlots.map((slot) => ({
+    ...slot,
+    id: `sec-${slot.id}`,
+    label: `2 · ${slot.label}`,
+    filename: `secondary_${slot.filename}`,
+    y: slot.y + shiftY,
+  }));
 }

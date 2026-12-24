@@ -47,6 +47,7 @@ import {
 } from '../../data/textAnimations';
 import type {
   BackgroundState,
+  BuilderZoneId,
   CanvasLayer,
   ImageLayer,
   TextLayer,
@@ -69,14 +70,20 @@ import {
   searchSteamBackgroundsLive,
   type LiveSteamBackgroundResult,
 } from '../../utils/steamBackgroundSearch';
+import type { SteamAvatarChoice } from '../../utils/steamAvatarSearch';
 import { ColorPalette14, PercentSlider } from './ColorPalette14';
 import { HoverMediaPreview } from './HoverMediaPreview';
+import { SteamAvatarsSection } from './SteamAvatarsSection';
 
 export type StudioToolTab = 'background' | 'character' | 'text' | 'frame' | 'effects';
 
 interface StudioLeftPanelProps {
   activeTab: StudioToolTab;
   onTabChange: (tab: StudioToolTab) => void;
+  activeZone?: BuilderZoneId;
+  steamAvatar?: SteamAvatarChoice | null;
+  onSelectSteamAvatar?: (avatar: SteamAvatarChoice) => void;
+  onClearSteamAvatar?: () => void;
   // Background
   background: BackgroundState;
   bgTransform: BackgroundTransform;
@@ -150,6 +157,10 @@ type BgFilterMode = 'all' | 'static' | 'animated' | 'fav';
 export function StudioLeftPanel({
   activeTab,
   onTabChange,
+  activeZone = 'primary',
+  steamAvatar = null,
+  onSelectSteamAvatar,
+  onClearSteamAvatar,
   background,
   bgTransform,
   bgLocked,
@@ -181,10 +192,15 @@ export function StudioLeftPanel({
   onChangeGlitchSettings,
 }: StudioLeftPanelProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [activeSearchQuery, setActiveSearchQuery] = useState('');
   const [liveResults, setLiveResults] = useState<LiveSteamBackgroundResult[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | undefined>(undefined);
+  const [totalCount, setTotalCount] = useState<number | undefined>(undefined);
   const [liveLoading, setLiveLoading] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [liveError, setLiveError] = useState<string | null>(null);
   const [hasSearchedLive, setHasSearchedLive] = useState(false);
+  const [initialBrowseLoaded, setInitialBrowseLoaded] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
   const [bgFilter, setBgFilter] = useState<BgFilterMode>('all');
   const [favIds, setFavIds] = useState<string[]>(() => {
@@ -213,6 +229,9 @@ export function StudioLeftPanel({
 
   const bgFileRef = useRef<HTMLInputElement | null>(null);
   const imgFileRef = useRef<HTMLInputElement | null>(null);
+  const bgScrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
+  const loadingMoreRef = useRef(false);
 
   useEffect(() => {
     try {
@@ -239,15 +258,29 @@ export function StudioLeftPanel({
       ? (selectedLayer as TextLayer)
       : null;
 
-  const allCatalogBackgrounds: LiveSteamBackgroundResult[] = [
-    ...liveResults,
-    ...STEAM_BACKGROUNDS.filter(
-      (localItem) =>
-        !liveResults.some(
-          (live) => live.id === localItem.id || live.fullUrl === localItem.fullUrl
-        )
-    ),
-  ];
+  const mergeUniqueBackgrounds = (
+    base: LiveSteamBackgroundResult[],
+    extra: LiveSteamBackgroundResult[]
+  ): LiveSteamBackgroundResult[] => {
+    const seenIds = new Set<string>();
+    const seenUrls = new Set<string>();
+    const out: LiveSteamBackgroundResult[] = [];
+    for (const item of [...base, ...extra]) {
+      if (seenIds.has(item.id) || (item.fullUrl && seenUrls.has(item.fullUrl))) {
+        continue;
+      }
+      seenIds.add(item.id);
+      if (item.fullUrl) seenUrls.add(item.fullUrl);
+      out.push(item);
+    }
+    return out;
+  };
+
+  // When user runs an explicit search query, show live search results first;
+  // when browsing the full catalog, keep curated starter items visible immediately and append all Steam pages below them.
+  const allCatalogBackgrounds: LiveSteamBackgroundResult[] = hasSearchedLive && activeSearchQuery
+    ? liveResults
+    : mergeUniqueBackgrounds(STEAM_BACKGROUNDS, liveResults);
 
   const filteredBackgrounds = allCatalogBackgrounds.filter((item) => {
     if (bgFilter === 'static' && item.type !== 'static') return false;
@@ -256,8 +289,8 @@ export function StudioLeftPanel({
 
     const q = searchQuery.trim().toLowerCase();
     if (!q || /^https?:\/\//i.test(q) || /^\d{3,8}$/.test(q)) return true;
-    // Live results from Steam API already match the query
-    if (item.isLiveSteam) return true;
+    // Live results from Steam API already match the active search query
+    if (hasSearchedLive && activeSearchQuery && item.isLiveSteam) return true;
     return (
       item.name.toLowerCase().includes(q) ||
       item.game.toLowerCase().includes(q) ||
@@ -281,24 +314,33 @@ export function StudioLeftPanel({
   const steamBuyUrl =
     parsedSteamUrl.pointsShopUrl ||
     selectedDbBackground?.pointsShopUrl ||
-    'https://store.steampowered.com/points/shop/';
+    'https://store.steampowered.com/points/shop/c/backgrounds';
+
+  const steamMarketUrl =
+    selectedDbBackground && selectedDbBackground.marketable !== false
+      ? selectedDbBackground.marketUrl
+      : null;
 
   const currentGlitchLabel =
     GLITCH_MODES.find((m) => m.id === glitchSettings.mode)?.label ?? 'Выкл';
 
-  const runLiveSteamSearch = async (queryOverride?: string) => {
+  const runLiveSteamSearch = async (queryOverride?: string, filterOverride?: BgFilterMode) => {
     const q = (queryOverride ?? searchQuery).trim();
+    const effFilter = filterOverride ?? bgFilter;
+    const apiFilter = effFilter === 'animated' ? 'animated' : effFilter === 'static' ? 'static' : 'all';
     setLiveLoading(true);
     setLiveError(null);
     setHasSearchedLive(true);
+    setActiveSearchQuery(q);
     try {
       const result = await searchSteamBackgroundsLive(q, {
-        filter: bgFilter === 'animated' ? 'animated' : bgFilter === 'static' ? 'static' : 'all',
-        count: 24,
+        filter: apiFilter,
+        count: 30,
       });
       if (result.directMedia) {
         onApplyBackgroundUrl(result.directMedia.url, result.directMedia.isVideo);
         setSearchQuery('');
+        setActiveSearchQuery('');
         return;
       }
       if (result.error) {
@@ -307,10 +349,78 @@ export function StudioLeftPanel({
         setLiveError('В Steam не найдено фонов по этому запросу.');
       }
       setLiveResults(result.items);
+      setNextCursor(result.nextCursor);
+      setTotalCount(result.totalCount);
     } finally {
       setLiveLoading(false);
     }
   };
+
+  const loadMoreSteamBackgrounds = async () => {
+    if (!nextCursor || loadingMoreRef.current || liveLoading) return;
+    if (bgFilter === 'fav') return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    try {
+      const apiFilter = bgFilter === 'animated' ? 'animated' : bgFilter === 'static' ? 'static' : 'all';
+      const result = await searchSteamBackgroundsLive(activeSearchQuery, {
+        filter: apiFilter,
+        count: 30,
+        cursor: nextCursor,
+      });
+      if (result.items.length > 0) {
+        setLiveResults((prev) => mergeUniqueBackgrounds(prev, result.items));
+      }
+      setNextCursor(result.nextCursor);
+      if (typeof result.totalCount === 'number') {
+        setTotalCount(result.totalCount);
+      }
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
+  };
+
+  // Automatically load first live page of all Steam profile backgrounds (~64,565 items)
+  useEffect(() => {
+    if (activeTab !== 'background' || initialBrowseLoaded) return;
+    setInitialBrowseLoaded(true);
+    let cancelled = false;
+    setLiveLoading(true);
+    searchSteamBackgroundsLive('', { filter: 'all', count: 30 })
+      .then((result) => {
+        if (cancelled) return;
+        if (result.items.length > 0) {
+          setLiveResults((prev) => mergeUniqueBackgrounds(prev, result.items));
+          setNextCursor(result.nextCursor);
+          setTotalCount(result.totalCount);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLiveLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, initialBrowseLoaded]);
+
+  // Infinite scroll inside the background catalog panel
+  useEffect(() => {
+    if (activeTab !== 'background' || bgFilter === 'fav') return;
+    const sentinel = loadMoreSentinelRef.current;
+    const root = bgScrollContainerRef.current;
+    if (!sentinel || !nextCursor) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          void loadMoreSteamBackgrounds();
+        }
+      },
+      { root: root ?? null, rootMargin: '220px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  });
 
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') {
@@ -397,10 +507,23 @@ export function StudioLeftPanel({
       </div>
 
       {/* Scrollable active tab content */}
-      <div className="p-4 space-y-4 overflow-y-auto max-h-[700px]">
+      <div
+        ref={bgScrollContainerRef}
+        className="p-4 space-y-4 overflow-y-auto max-h-[700px]"
+      >
         {/* ================= 1. ФОН ================= */}
         {activeTab === 'background' && (
           <div className="space-y-3.5">
+            {activeZone === 'avatar' && onSelectSteamAvatar && onClearSteamAvatar && (
+              <div className="border-b border-white/[0.08] pb-4">
+                <SteamAvatarsSection
+                  selectedAvatar={steamAvatar}
+                  onSelectAvatar={onSelectSteamAvatar}
+                  onClearAvatar={onClearSteamAvatar}
+                />
+              </div>
+            )}
+
             <h3 className="text-sm font-semibold text-white">Настройка фона</h3>
 
             <form
@@ -441,15 +564,22 @@ export function StudioLeftPanel({
               </p>
             )}
 
-            {hasSearchedLive && liveResults.length > 0 && (
+            {hasSearchedLive && activeSearchQuery && (
               <div className="flex items-center justify-between text-[11px] text-[#a1a1aa] px-0.5">
-                <span>Найдено в Steam: {liveResults.length}</span>
+                <span>
+                  Поиск «{activeSearchQuery}»: {liveResults.length}
+                  {typeof totalCount === 'number' && totalCount > liveResults.length
+                    ? ` из ${totalCount.toLocaleString('ru-RU')}`
+                    : ''}
+                </span>
                 <button
                   type="button"
                   onClick={() => {
-                    setLiveResults([]);
+                    setSearchQuery('');
+                    setActiveSearchQuery('');
                     setHasSearchedLive(false);
                     setLiveError(null);
+                    void runLiveSteamSearch('');
                   }}
                   className="text-white/80 hover:text-white cursor-pointer"
                 >
@@ -509,11 +639,25 @@ export function StudioLeftPanel({
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#1c1c1f] py-2 px-2 text-xs font-medium text-[#e4e4e7] hover:bg-[#26262a] hover:text-white transition-colors truncate"
+                title="Открыть раздел фонов профиля в Магазине очков Steam (/cluster/5)"
               >
-                <span className="truncate">Купить в Steam</span>
+                <span className="truncate">За очки Steam</span>
                 <ExternalLink className="h-3 w-3 shrink-0" />
               </a>
             </div>
+
+            {steamMarketUrl && (
+              <a
+                href={steamMarketUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#66c0f4]/30 bg-[#66c0f4]/10 py-2 px-3 text-xs font-medium text-[#9bd6f8] hover:bg-[#66c0f4]/20 hover:text-white transition-colors"
+                title="Найти этот фон на Торговой площадке Steam"
+              >
+                <span>Торговая площадка Steam</span>
+                <ExternalLink className="h-3 w-3 shrink-0" />
+              </a>
+            )}
 
             {showFilters && (
               <div className="grid grid-cols-4 gap-1 rounded-xl bg-[#0d0d0f] p-1 border border-white/[0.06]">
@@ -526,7 +670,13 @@ export function StudioLeftPanel({
                   <button
                     key={f.id}
                     type="button"
-                    onClick={() => setBgFilter(f.id as BgFilterMode)}
+                    onClick={() => {
+                      const next = f.id as BgFilterMode;
+                      setBgFilter(next);
+                      if (next !== 'fav' && (next === 'animated' || next === 'static')) {
+                        void runLiveSteamSearch(activeSearchQuery, next);
+                      }
+                    }}
                     className={`rounded-lg py-1.5 text-[11px] font-medium cursor-pointer ${
                       bgFilter === f.id
                         ? 'bg-white text-[#0d0d0f]'
@@ -661,10 +811,37 @@ export function StudioLeftPanel({
               })}
             </div>
 
-            {filteredBackgrounds.length === 0 && (
+            {filteredBackgrounds.length === 0 && !liveLoading && (
               <p className="rounded-xl border border-dashed border-white/[0.08] py-6 text-center text-xs text-[#71717a]">
                 Ничего не найдено по текущему фильтру.
               </p>
+            )}
+
+            {/* Infinite scroll sentinel & catalog counter */}
+            {bgFilter !== 'fav' && (
+              <div ref={loadMoreSentinelRef} className="space-y-2 pt-1 text-center">
+                {(liveLoading || loadingMore) && (
+                  <div className="inline-flex items-center gap-2 text-[11px] text-[#a1a1aa]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Загрузка фонов из Steam...</span>
+                  </div>
+                )}
+                {!liveLoading && !loadingMore && nextCursor && (
+                  <button
+                    type="button"
+                    onClick={() => void loadMoreSteamBackgrounds()}
+                    className="w-full rounded-xl border border-white/[0.08] bg-[#1c1c1f] py-2 text-[11px] font-medium text-[#e4e4e7] hover:border-white/25 hover:text-white cursor-pointer"
+                  >
+                    Загрузить ещё фоны Steam
+                  </button>
+                )}
+                <p className="text-[10px] font-mono tabular-nums text-[#71717a]">
+                  Показано {filteredBackgrounds.length.toLocaleString('ru-RU')}
+                  {typeof totalCount === 'number' && totalCount > 0
+                    ? ` из ${totalCount.toLocaleString('ru-RU')}`
+                    : ' фонов Steam'}
+                </p>
+              </div>
             )}
 
             {/* Background Transform */}

@@ -25,6 +25,7 @@ import { STEAM_BACKGROUNDS } from '../data/backgrounds';
 import type { BuilderDraft } from '../types/builder';
 import type { PageId } from '../types/navigation';
 import { getBuilderDraftSnapshot, loadBuilderDraft } from '../utils/draftStorage';
+import { getSecondaryShowcaseSlots, getShowcaseSlots } from '../utils/steamGeometry';
 
 interface ProfilePreviewPageProps {
   onNavigate: (pageId: PageId) => void;
@@ -135,18 +136,88 @@ function getStatusColors(status: OnlineStatus) {
   };
 }
 
-function SteamMarkIcon({ className = 'h-7 w-7' }: { className?: string }) {
+function SteamMarkIcon({ className = 'h-[40px] w-auto' }: { className?: string }) {
   return (
-    <svg viewBox="0 0 36 36" fill="none" className={className} aria-hidden="true">
-      <circle cx="18" cy="18" r="17" fill="#c5c3c0" />
-      <path
-        d="M17.8 2C9.3 2 2.4 8.6 2 17l8.5 3.5a4.5 4.5 0 0 1 2.5-.8l3.8-5.5v-.1a6.1 6.1 0 1 1 6.1 6.1h-.1l-5.4 3.9a4.5 4.5 0 0 1-8.8 1.2L2.5 22.8A16 16 0 1 0 17.8 2Z"
-        fill="#171d25"
-      />
-      <circle cx="22.9" cy="14.1" r="3.9" stroke="#171d25" strokeWidth="1.6" fill="#c5c3c0" />
-      <circle cx="22.9" cy="14.1" r="2.2" fill="#171d25" />
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 293.611 89.333"
+      className={className}
+      role="img"
+      aria-label="Steam"
+    >
+      <g>
+        <path
+          fill="#C5C3C0"
+          d="M44.238,0.601C21,0.601,1.963,18.519,0.154,41.29l23.71,9.803c2.009-1.374,4.436-2.179,7.047-2.179c0.234,0,0.467,0.008,0.698,0.021l10.544-15.283c0-0.073-0.001-0.144-0.001-0.216c0-9.199,7.483-16.683,16.683-16.683c9.199,0,16.682,7.484,16.682,16.683c0,9.199-7.483,16.684-16.682,16.684c-0.127,0-0.253-0.003-0.379-0.006l-15.038,10.73c0.008,0.195,0.015,0.394,0.015,0.592c0,6.906-5.617,12.522-12.522,12.522c-6.061,0-11.129-4.326-12.277-10.055L1.678,56.893c5.25,18.568,22.309,32.181,42.56,32.181c24.432,0,44.237-19.806,44.237-44.235C88.475,20.406,68.669,0.601,44.238,0.601"
+        />
+        <path
+          fill="#C5C3C0"
+          d="M27.875,67.723l-5.434-2.245c0.963,2.005,2.629,3.684,4.841,4.606c4.782,1.992,10.295-0.277,12.288-5.063c0.965-2.314,0.971-4.869,0.014-7.189c-0.955-2.321-2.757-4.131-5.074-5.097c-2.299-0.957-4.762-0.922-6.926-0.105l5.613,2.321c3.527,1.47,5.195,5.52,3.725,9.047C35.455,67.526,31.402,69.194,27.875,67.723"
+        />
+        <path
+          fill="#C5C3C0"
+          d="M69.95,33.436c0-6.129-4.986-11.116-11.116-11.116c-6.129,0-11.116,4.987-11.116,11.116c0,6.13,4.987,11.115,11.116,11.115C64.964,44.55,69.95,39.565,69.95,33.436 M50.502,33.417c0-4.612,3.739-8.35,8.351-8.35c4.612,0,8.351,3.738,8.351,8.35s-3.739,8.35-8.351,8.35C54.241,41.767,50.502,38.028,50.502,33.417"
+        />
+        <path
+          fill="#C5C3C0"
+          d="M135.718,30.868l-2.964,5.21c-2.283-1.595-5.377-2.555-8.078-2.555c-3.087,0-4.997,1.278-4.997,3.567c0,2.781,3.393,3.428,8.436,5.238c5.421,1.917,8.537,4.17,8.537,9.135c0,6.793-5.342,10.608-13.02,10.608c-3.742,0-8.256-0.966-11.726-3.077l2.162-5.776c2.819,1.489,6.191,2.372,9.197,2.372c4.052,0,5.978-1.495,5.978-3.705c0-2.529-2.937-3.289-7.678-4.859c-5.403-1.804-9.147-4.171-9.147-9.666c0-6.197,4.963-9.756,12.104-9.756C129.499,27.604,133.499,29.181,135.718,30.868"
+        />
+        <polygon
+          fill="#C5C3C0"
+          points="158.888,34.161 158.888,61.5 151.909,61.5 151.909,34.161 141.779,34.161 141.779,28.175 168.988,28.175 168.988,34.161"
+        />
+        <polygon
+          fill="#C5C3C0"
+          points="183.7,34.143 183.7,41.652 197.056,41.652 197.056,47.638 183.7,47.638 183.7,55.459 199.196,55.459 199.196,61.5 176.723,61.5 176.723,28.175 199.196,28.175 199.196,34.143"
+        />
+        <path
+          fill="#C5C3C0"
+          d="M214.773,55.03l-2.206,6.471h-7.316l12.495-33.325h7.025L237.619,61.5h-7.563l-2.254-6.471H214.773z M221.219,36.125l-4.551,13.343h9.196L221.219,36.125z"
+        />
+        <polygon
+          fill="#C5C3C0"
+          points="273.436,41.056 264.316,60.529 260.378,60.529 251.406,41.23 251.406,61.5 244.723,61.5 244.723,28.175 251.391,28.175 262.591,52.231 273.393,28.175 280.119,28.175 280.119,61.5 273.437,61.5"
+        />
+        <path
+          fill="#C5C3C0"
+          d="M293.611,32.379c0,2.864-2.146,4.649-4.609,4.649c-2.472,0-4.623-1.785-4.623-4.649c0-2.863,2.151-4.636,4.623-4.636C291.466,27.743,293.611,29.516,293.611,32.379 M285.154,32.379c0,2.396,1.726,3.901,3.848,3.901c2.114,0,3.833-1.505,3.833-3.901c0-2.403-1.719-3.885-3.833-3.885C286.886,28.494,285.154,29.994,285.154,32.379 M289.066,30.01c1.195,0,1.597,0.632,1.597,1.315c0,0.626-0.371,1.046-0.823,1.26l1.071,2.007h-0.877l-0.903-1.779H288.2v1.779h-0.73V30.01H289.066z M288.207,32.142h0.814c0.527,0,0.838-0.331,0.838-0.747c0-0.42-0.223-0.69-0.84-0.69h-0.813V32.142z"
+        />
+      </g>
     </svg>
   );
+}
+
+function SyncedVideoCropCanvas({
+  video,
+  leftPx,
+  topPx,
+  width,
+  height,
+}: {
+  video: HTMLVideoElement | null;
+  leftPx: number;
+  topPx: number;
+  width: number;
+  height: number;
+}) {
+  const ref = useRef<HTMLCanvasElement | null>(null);
+  useEffect(() => {
+    const c = ref.current;
+    if (!c || !video) return;
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+    let raf = 0;
+    const draw = () => {
+      raf = requestAnimationFrame(draw);
+      if (video.readyState < 2 || !video.videoWidth) return;
+      const bgH = Math.round((video.videoHeight / video.videoWidth) * 1920);
+      ctx.clearRect(0, 0, width, height);
+      ctx.drawImage(video, -leftPx, -topPx, 1920, bgH);
+    };
+    draw();
+    return () => cancelAnimationFrame(raf);
+  }, [video, leftPx, topPx, width, height]);
+  return <canvas ref={ref} width={width} height={height} className="block h-full w-full" />;
 }
 
 export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
@@ -154,6 +225,7 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const avatarFrameInputRef = useRef<HTMLInputElement | null>(null);
   const showcaseInputRef = useRef<HTMLInputElement | null>(null);
+  const bgVideoElRef = useRef<HTMLVideoElement | null>(null);
   const ownedUrlsRef = useRef<string[]>([]);
 
   const [nickname, setNickname] = useState('Aether');
@@ -179,7 +251,8 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
 
   const [bgUrl, setBgUrl] = useState<string>(initialVideoUrl || initialBg?.imageUrl || '');
   const [bgIsVideo, setBgIsVideo] = useState(Boolean(initialVideoUrl));
-  const [avatarUrl, setAvatarUrl] = useState<string>(initialBg?.imageUrl || '');
+  const [sharedBgVideo, setSharedBgVideo] = useState<HTMLVideoElement | null>(null);
+  const [avatarUrl, setAvatarUrl] = useState<string>('');
   const [avatarFrameUrl, setAvatarFrameUrl] = useState<string | null>(null);
   const [customShowcaseUrl, setCustomShowcaseUrl] = useState<string | null>(null);
   const [builderDraft, setBuilderDraft] = useState<BuilderDraft | null>(null);
@@ -203,9 +276,13 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
     const snap = getBuilderDraftSnapshot();
     if (snap) {
       setBuilderDraft(snap);
+      if (snap.secondaryShowcase?.enabled) {
+        setShowSecondShowcase(true);
+      }
       if (snap.background.url) {
         setBgUrl(snap.background.url);
         setBgIsVideo(snap.background.isVideo);
+        if (!snap.background.isVideo) setSharedBgVideo(null);
       }
     }
 
@@ -214,9 +291,13 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
         if (draft) {
           ownedUrlsRef.current.push(...createdObjectUrls);
           setBuilderDraft(draft);
+          if (draft.secondaryShowcase?.enabled) {
+            setShowSecondShowcase(true);
+          }
           if (draft.background.url) {
             setBgUrl(draft.background.url);
             setBgIsVideo(draft.background.isVideo);
+            if (!draft.background.isVideo) setSharedBgVideo(null);
           }
         }
       })
@@ -293,6 +374,17 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
       ? 'Тройная витрина иллюстраций'
       : 'Витрина иллюстраций';
   const showcaseHeight = Math.min(860, builderDraft?.showcaseHeight ?? 520);
+  const draftPrimarySlots = builderDraft
+    ? getShowcaseSlots(
+        builderDraft.mode,
+        builderDraft.showcaseHeight,
+        builderDraft.workshopRows
+      )
+    : [];
+  const draftSecondarySlots =
+    builderDraft && builderDraft.secondaryShowcase?.enabled && builderDraft.mode !== 'avatar'
+      ? getSecondaryShowcaseSlots(draftPrimarySlots, builderDraft.secondaryShowcase)
+      : [];
 
   const headerBgStyle = {
     backgroundColor: theme.gradientBackground,
@@ -324,11 +416,8 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
         <header className="relative z-20 bg-[#171d25] px-4 text-[14px] shadow-[0_0_7px_rgba(0,0,0,0.65)]">
           <div className="mx-auto flex h-[104px] max-w-[940px] items-center justify-between gap-4">
             <div className="flex items-center gap-8 min-w-0">
-              <div className="flex shrink-0 items-center gap-2.5 text-[#c5c3c0] select-none">
-                <SteamMarkIcon className="h-9 w-9" />
-                <span className="text-[20px] font-bold tracking-[0.14em] text-[#e5e4e2]">
-                  STEAM
-                </span>
+              <div className="flex shrink-0 items-center text-[#c5c3c0] select-none">
+                <SteamMarkIcon className="h-[40px] w-auto" />
               </div>
 
               <nav className="hidden md:flex items-center gap-4 pt-3 text-[15px] font-medium uppercase tracking-wide text-[#dcdedf]">
@@ -346,9 +435,6 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
 
             <div className="hidden sm:flex flex-col items-end justify-start self-start pt-2 gap-1.5 text-[11px] text-[#b8b6b4] shrink-0">
               <div className="flex items-center gap-2">
-                <span className="inline-flex h-[21px] items-center bg-[#5c7e10] px-2.5 text-[#e5e4dc]">
-                  Установить Steam
-                </span>
                 <span className="text-[#b8b6b4]">предпросмотр</span>
               </div>
               {isFullscreen && (
@@ -379,15 +465,19 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
 
       {/* Main Steam profile_page container with full-bleed background */}
       <div className="relative min-h-[760px] w-full bg-black pb-14">
-        {/* Background holder (exact 1920px centered like real Steam profile_animated_background) */}
+        {/* Background holder (single shared video element prevents any desync with showcases) */}
         <div className="pointer-events-none absolute inset-0 overflow-hidden bg-black">
           {bgIsVideo ? (
             <video
+              key={bgUrl}
+              ref={bgVideoElRef}
               src={bgUrl}
+              crossOrigin={/^https?:\/\//i.test(bgUrl) ? 'anonymous' : undefined}
               autoPlay
               muted
               loop
               playsInline
+              onLoadedData={(e) => setSharedBgVideo(e.currentTarget)}
               className="absolute left-1/2 top-0 h-auto w-[1920px] min-w-[1920px] max-w-none -translate-x-1/2"
             />
           ) : (
@@ -412,18 +502,52 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
               <div className="grid grid-cols-1 gap-5 pt-2.5 text-[13px] text-[#c4c4c4] md:grid-cols-[166px_1fr_288px] md:gap-0">
                 {/* 166x166 playerAvatar.profile_header_size */}
                 <div className="relative mx-auto h-[166px] w-[166px] shrink-0 p-[2px] md:mx-0" style={{ background: statusStyle.borderGrad }}>
-                  <div className="relative h-full w-full bg-[#111419]">
-                    {builderDraft && builderDraft.mode === 'avatar' ? (
+                  <div className="relative h-full w-full overflow-hidden bg-[#111419]">
+                    {builderDraft?.steamAvatar?.gifUrl ? (
+                      <img
+                        src={builderDraft.steamAvatar.gifUrl}
+                        alt={builderDraft.steamAvatar.name || nickname}
+                        referrerPolicy="no-referrer"
+                        className="block h-full w-full object-cover"
+                      />
+                    ) : builderDraft &&
+                    (builderDraft.avatarEnabled ||
+                      (builderDraft.avatarScene?.layers?.length ?? 0) > 0 ||
+                      builderDraft.mode === 'avatar') ? (
                       <LiveDraftShowcase
                         draft={builderDraft}
                         avatarOnly
+                        sceneOverride={
+                          builderDraft.mode === 'avatar' &&
+                          !(builderDraft.avatarScene?.layers?.length ?? 0)
+                            ? undefined
+                            : builderDraft.avatarScene
+                        }
+                        sharedBgVideo={bgIsVideo ? sharedBgVideo : null}
                         className="h-full w-full"
                       />
-                    ) : (
+                    ) : avatarUrl ? (
                       <img
                         src={avatarUrl}
                         alt={nickname}
+                        referrerPolicy="no-referrer"
                         className="block h-full w-full object-cover"
+                      />
+                    ) : bgIsVideo ? (
+                      <SyncedVideoCropCanvas
+                        video={sharedBgVideo}
+                        leftPx={514}
+                        topPx={34}
+                        width={184}
+                        height={184}
+                      />
+                    ) : (
+                      <img
+                        src={bgUrl}
+                        alt={nickname}
+                        referrerPolicy="no-referrer"
+                        className="absolute max-w-none h-auto w-[1920px]"
+                        style={{ left: '-514px', top: '-34px' }}
                       />
                     )}
                     {avatarFrameUrl && (
@@ -543,7 +667,12 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
                       className="block max-h-[760px] w-full object-contain"
                     />
                   ) : builderDraft ? (
-                    <LiveDraftShowcase draft={builderDraft} className="w-full" />
+                    <LiveDraftShowcase
+                      draft={builderDraft}
+                      slotsOverride={draftPrimarySlots.length > 0 ? draftPrimarySlots : undefined}
+                      sharedBgVideo={bgIsVideo ? sharedBgVideo : null}
+                      className="w-full"
+                    />
                   ) : (
                     <div className="flex gap-[8px]">
                       <div
@@ -614,61 +743,68 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
                 </div>
               </section>
 
-              {/* Optional secondary stacked showcase (exact Y-offset synergy like dual-showcase Steam profiles) */}
-              {showSecondShowcase && (
+              {/* Optional secondary stacked showcase synced with the exact same background & video frame */}
+              {(showSecondShowcase || draftSecondarySlots.length > 0) && (
                 <section className="overflow-hidden rounded-[3px] bg-black/30 backdrop-blur-[20px]">
                   {!hideShowcaseHeader && (
                     <div
                       className="flex items-center justify-between gap-3 px-[10px] py-[5px] text-[16px] font-light leading-[30px] text-white"
                       style={showcaseHeaderStyle}
                     >
-                      <span className="truncate">Витрина скриншотов</span>
+                      <span className="truncate">
+                        {builderDraft?.secondaryShowcase?.title || 'Витрина скриншотов'}
+                      </span>
                       <span className="shrink-0 font-mono text-[11px] text-[#c4c4c4]/80">
                         Продолжение фона
                       </span>
                     </div>
                   )}
                   <div className="px-[10px] pb-[11px] pt-[15px]">
-                    <div className="flex gap-[8px]">
-                      {[
-                        { widthClass: 'w-[82.4%]', leftPx: 492, slotW: 506, label: 'Скриншот 1' },
-                        { widthClass: 'w-[16.3%]', leftPx: 1006, slotW: 100, label: '2' },
-                      ].map((slot) => {
-                        const yOffset = Math.min(680, 262 + Math.round(showcaseHeight * 0.65) + 74);
-                        return (
-                          <div
-                            key={slot.label}
-                            className={`${slot.widthClass} relative h-[180px] overflow-hidden border border-black bg-[#0b0e14]`}
-                          >
-                            {bgIsVideo ? (
-                              <video
-                                src={bgUrl}
-                                autoPlay
-                                muted
-                                loop
-                                playsInline
-                                className="absolute max-w-none h-auto w-[1920px]"
-                                style={{
-                                  left: `${-slot.leftPx}px`,
-                                  top: `${-yOffset}px`,
-                                }}
-                              />
-                            ) : (
-                              <img
-                                src={bgUrl}
-                                alt={slot.label}
-                                referrerPolicy="no-referrer"
-                                className="absolute max-w-none h-auto w-[1920px]"
-                                style={{
-                                  left: `${-slot.leftPx}px`,
-                                  top: `${-yOffset}px`,
-                                }}
-                              />
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
+                    {builderDraft && draftSecondarySlots.length > 0 ? (
+                      <LiveDraftShowcase
+                        draft={builderDraft}
+                        slotsOverride={draftSecondarySlots}
+                        sceneOverride={builderDraft.secondaryScene}
+                        sharedBgVideo={bgIsVideo ? sharedBgVideo : null}
+                        className="w-full"
+                      />
+                    ) : (
+                      <div className="flex gap-[8px]">
+                        {[
+                          { widthClass: 'w-[82.4%]', leftPx: 492, label: 'Скриншот 1' },
+                          { widthClass: 'w-[16.3%]', leftPx: 1006, label: '2' },
+                        ].map((slot) => {
+                          const yOffset = Math.min(680, 262 + Math.round(showcaseHeight * 0.65) + 74);
+                          return (
+                            <div
+                              key={slot.label}
+                              className={`${slot.widthClass} relative h-[180px] overflow-hidden border border-black bg-[#0b0e14]`}
+                            >
+                              {bgIsVideo ? (
+                                <SyncedVideoCropCanvas
+                                  video={sharedBgVideo}
+                                  leftPx={slot.leftPx}
+                                  topPx={yOffset}
+                                  width={slot.label === '2' ? 100 : 506}
+                                  height={180}
+                                />
+                              ) : (
+                                <img
+                                  src={bgUrl}
+                                  alt={slot.label}
+                                  referrerPolicy="no-referrer"
+                                  className="absolute max-w-none h-auto w-[1920px]"
+                                  style={{
+                                    left: `${-slot.leftPx}px`,
+                                    top: `${-yOffset}px`,
+                                  }}
+                                />
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 </section>
               )}
@@ -783,7 +919,7 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
                         style={{ background: statusStyle.borderGrad }}
                       >
                         <img
-                          src={avatarUrl}
+                          src={avatarUrl || initialBg?.imageUrl || bgUrl}
                           alt=""
                           className="h-full w-full object-cover"
                         />
@@ -938,7 +1074,7 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
                   </div>
                   <div className="min-w-0">
                     <div className="truncate text-[13px] text-[#ebebeb]">
-                      SteamCraft Designers
+                      ShowCaseLab Designers
                     </div>
                     <div className="text-[12px] text-[#9b9b9b]">1 240 участников</div>
                   </div>
