@@ -14,7 +14,6 @@ import {
   Trash2,
   Type,
   Unlock,
-  UserSquare2,
 } from 'lucide-react';
 import type { BackgroundState, CanvasLayer, ImageLayer } from '../../types/builder';
 import {
@@ -46,7 +45,7 @@ interface StudioLayersPanelProps {
 
 const GROUP_ICONS: Record<MainLayerGroupId, typeof ImageIcon> = {
   background: ImageIcon,
-  character: UserSquare2,
+  character: ImageIcon,
   effects: Sparkles,
   frame: Frame,
 };
@@ -244,7 +243,7 @@ export function StudioLayersPanel({
           );
         })}
 
-        {/* Sub-layers inside Персонаж / Текст */}
+        {/* Sub-layers inside Изображение / Текст */}
         {reversedSubLayers.length > 0 && (
           <div className="pt-2 mt-2 border-t border-white/[0.06] space-y-1.5 max-h-[260px] overflow-y-auto">
             {reversedSubLayers.map((layer, revIdx) => {
@@ -400,8 +399,8 @@ export function StudioLayersPanel({
                 }}
                 className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs text-white hover:bg-white/[0.08] cursor-pointer"
               >
-                <UserSquare2 className="h-3.5 w-3.5 text-[#a1a1aa]" />
-                <span>Персонаж (PNG / JPG)</span>
+                <ImageIcon className="h-3.5 w-3.5 text-[#a1a1aa]" />
+                <span>Изображение (PNG / JPG / GIF)</span>
               </button>
               <button
                 type="button"

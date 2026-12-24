@@ -3,6 +3,10 @@ import { applyPalette, GIFEncoder, quantize } from 'gifenc';
 import { decompressFrames, parseGIF } from 'gifuct-js';
 import JSZip from 'jszip';
 import type { SlotRect } from '../types/builder';
+import {
+  drawContourEffect,
+  type ContourEffectSettings,
+} from './contourEffects';
 
 export interface DecodedGifFrame {
   imageData: ImageData;
@@ -46,6 +50,8 @@ export interface SliceOptions {
   fps: number;
   filters: ColorFilters;
   maxColors?: number;
+  contourEffect?: ContourEffectSettings;
+  buildReadme?: (files: SlicedSlotResult[]) => string;
   onProgress?: (percent: number, label: string) => void;
 }
 
@@ -160,7 +166,8 @@ export async function decodeGifFrames(file: Blob): Promise<DecodedGifResult> {
     compCtx.drawImage(patchCanvas, dims.left, dims.top);
     const fullFrame = compCtx.getImageData(0, 0, width, height);
 
-    const delayMs = delay && delay > 0 ? Math.max(20, delay) : 100;
+    // Match HTML Living Standard / browser GIF timing: delays < 20ms (0 or 10ms) play as 100ms
+    const delayMs = !delay || delay < 20 ? 100 : Math.round(delay);
     frames.push({ imageData: fullFrame, delayMs });
     totalMs += delayMs;
 
@@ -334,6 +341,8 @@ export async function sliceMediaToGifZip(
     fps,
     filters,
     maxColors = 200,
+    contourEffect,
+    buildReadme,
     onProgress,
   } = options;
 
@@ -437,6 +446,10 @@ export async function sliceMediaToGifZip(
         );
         ctx.restore();
 
+        if (contourEffect && contourEffect.mode !== 'none' && contourEffect.intensity > 0) {
+          drawContourEffect(ctx, canvas.width, canvas.height, contourEffect, fIdx / fps);
+        }
+
         const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
         const palette = quantize(data, maxColors, { format: 'rgb565' });
         const indexed = applyPalette(data, palette, 'rgb565');
@@ -482,15 +495,20 @@ export async function sliceMediaToGifZip(
     });
   }
 
-  const readme = [
-    'ShowCaseLab — GIF Мастерская',
-    '',
-    `Кадров: ${frameCount} · FPS: ${fps} · Интервал: ${startSec.toFixed(1)}–${endSec.toFixed(1)} с`,
-    'Слоты:',
-    ...results.map(
-      (r) => `- ${r.filename} (${r.width}×${r.height} px · ${formatFileSizeMb(r.sizeBytes)})`
-    ),
-  ].join('\n');
+  const readme = buildReadme
+    ? buildReadme(results)
+    : [
+        'ShowCaseLab — Нарезка медиа (GIF)',
+        '',
+        `Кадров: ${frameCount} · FPS: ${fps} · Интервал: ${startSec.toFixed(1)}–${endSec.toFixed(1)} с`,
+        'Слоты:',
+        ...results.map(
+          (r) => `- ${r.filename} (${r.width}×${r.height} px · ${formatFileSizeMb(r.sizeBytes)})`
+        ),
+        '',
+        'Загрузите файлы через браузер на https://steamcommunity.com/sharedfiles/edititem/767/3/',
+        'После загрузки добавьте их в профиле: https://steamcommunity.com/my/edit/showcases',
+      ].join('\n');
   zip.file('README.txt', readme);
 
   const zipBlob = await zip.generateAsync({ type: 'blob' });

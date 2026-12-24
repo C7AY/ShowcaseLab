@@ -54,8 +54,12 @@ export function TopBar({
         </nav>
       </div>
 
-      {/* Primary contextual action */}
-      <div className="flex items-center shrink-0">
+      {/* Primary contextual actions */}
+      <div className="flex items-center gap-2 shrink-0">
+        <div
+          id="topbar-builder-actions"
+          className="flex items-center gap-1.5 sm:gap-2"
+        />
         {isPreview ? (
           <button
             type="button"
@@ -68,7 +72,7 @@ export function TopBar({
           <button
             type="button"
             onClick={() => onSelectPage('preview')}
-            className="flex items-center gap-2 rounded-lg bg-[#66c0f4] px-4 py-2 text-xs sm:text-sm font-semibold text-[#0b0e14] hover:bg-[#8fd3fa] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#66c0f4] cursor-pointer"
+            className="flex items-center gap-2 rounded-lg bg-[#66c0f4] px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-[#0b0e14] hover:bg-[#8fd3fa] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#66c0f4] cursor-pointer"
           >
             <Eye className="h-4 w-4 shrink-0" />
             <span>Превью</span>

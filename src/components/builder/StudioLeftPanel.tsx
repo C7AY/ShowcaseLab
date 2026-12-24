@@ -70,7 +70,16 @@ import {
   searchSteamBackgroundsLive,
   type LiveSteamBackgroundResult,
 } from '../../utils/steamBackgroundSearch';
-import type { SteamAvatarChoice } from '../../utils/steamAvatarSearch';
+import type {
+  SteamAvatarChoice,
+  SteamAvatarFrameChoice,
+} from '../../utils/steamAvatarSearch';
+import {
+  CONTOUR_EFFECT_OPTIONS,
+  CONTOUR_SWATCHES,
+  DEFAULT_CONTOUR_SETTINGS,
+  type ContourEffectSettings,
+} from '../../utils/contourEffects';
 import { ColorPalette14, PercentSlider } from './ColorPalette14';
 import { HoverMediaPreview } from './HoverMediaPreview';
 import { SteamAvatarsSection } from './SteamAvatarsSection';
@@ -82,8 +91,11 @@ interface StudioLeftPanelProps {
   onTabChange: (tab: StudioToolTab) => void;
   activeZone?: BuilderZoneId;
   steamAvatar?: SteamAvatarChoice | null;
+  steamAvatarFrame?: SteamAvatarFrameChoice | null;
   onSelectSteamAvatar?: (avatar: SteamAvatarChoice) => void;
   onClearSteamAvatar?: () => void;
+  onSelectSteamAvatarFrame?: (frame: SteamAvatarFrameChoice) => void;
+  onClearSteamAvatarFrame?: () => void;
   // Background
   background: BackgroundState;
   bgTransform: BackgroundTransform;
@@ -96,6 +108,7 @@ interface StudioLeftPanelProps {
   onClearBackground: () => void;
   onChangeBgTransform: (patch: Partial<BackgroundTransform>) => void;
   onResetBgTransform: () => void;
+  onOpenProfileImport?: () => void;
   // Character & Text
   layers: CanvasLayer[];
   onUploadImageLayer: (file: File) => void;
@@ -144,7 +157,7 @@ const CHAR_ANIM_OPTIONS: Array<{ id: CharacterAnimId; label: string }> = [
 ];
 
 const GLITCH_TARGETS: Array<{ id: GlitchTarget; label: string }> = [
-  { id: 'character', label: 'Персонаж' },
+  { id: 'character', label: 'Изображение' },
   { id: 'text', label: 'Текст' },
   { id: 'background', label: 'Фон' },
   { id: 'all', label: 'Всё вместе' },
@@ -159,8 +172,11 @@ export function StudioLeftPanel({
   onTabChange,
   activeZone = 'primary',
   steamAvatar = null,
+  steamAvatarFrame = null,
   onSelectSteamAvatar,
   onClearSteamAvatar,
+  onSelectSteamAvatarFrame,
+  onClearSteamAvatarFrame,
   background,
   bgTransform,
   bgLocked,
@@ -172,6 +188,7 @@ export function StudioLeftPanel({
   onClearBackground,
   onChangeBgTransform,
   onResetBgTransform,
+  onOpenProfileImport,
   layers,
   onUploadImageLayer,
   onAddImageLayerUrl,
@@ -200,7 +217,6 @@ export function StudioLeftPanel({
   const [loadingMore, setLoadingMore] = useState(false);
   const [liveError, setLiveError] = useState<string | null>(null);
   const [hasSearchedLive, setHasSearchedLive] = useState(false);
-  const [initialBrowseLoaded, setInitialBrowseLoaded] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
   const [bgFilter, setBgFilter] = useState<BgFilterMode>('all');
   const [favIds, setFavIds] = useState<string[]>(() => {
@@ -232,6 +248,8 @@ export function StudioLeftPanel({
   const bgScrollContainerRef = useRef<HTMLDivElement | null>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const loadingMoreRef = useRef(false);
+  const initialBrowseLoadedRef = useRef(false);
+  const searchReqIdRef = useRef(0);
 
   useEffect(() => {
     try {
@@ -287,7 +305,7 @@ export function StudioLeftPanel({
     if (bgFilter === 'animated' && item.type !== 'animated') return false;
     if (bgFilter === 'fav' && !favIds.includes(item.id)) return false;
 
-    const q = searchQuery.trim().toLowerCase();
+    const q = activeSearchQuery.trim().toLowerCase();
     if (!q || /^https?:\/\//i.test(q) || /^\d{3,8}$/.test(q)) return true;
     // Live results from Steam API already match the active search query
     if (hasSearchedLive && activeSearchQuery && item.isLiveSteam) return true;
@@ -325,6 +343,7 @@ export function StudioLeftPanel({
     GLITCH_MODES.find((m) => m.id === glitchSettings.mode)?.label ?? 'Выкл';
 
   const runLiveSteamSearch = async (queryOverride?: string, filterOverride?: BgFilterMode) => {
+    const reqId = ++searchReqIdRef.current;
     const q = (queryOverride ?? searchQuery).trim();
     const effFilter = filterOverride ?? bgFilter;
     const apiFilter = effFilter === 'animated' ? 'animated' : effFilter === 'static' ? 'static' : 'all';
@@ -337,6 +356,7 @@ export function StudioLeftPanel({
         filter: apiFilter,
         count: 30,
       });
+      if (reqId !== searchReqIdRef.current) return;
       if (result.directMedia) {
         onApplyBackgroundUrl(result.directMedia.url, result.directMedia.isVideo);
         setSearchQuery('');
@@ -352,7 +372,9 @@ export function StudioLeftPanel({
       setNextCursor(result.nextCursor);
       setTotalCount(result.totalCount);
     } finally {
-      setLiveLoading(false);
+      if (reqId === searchReqIdRef.current) {
+        setLiveLoading(false);
+      }
     }
   };
 
@@ -383,13 +405,13 @@ export function StudioLeftPanel({
 
   // Automatically load first live page of all Steam profile backgrounds (~64,565 items)
   useEffect(() => {
-    if (activeTab !== 'background' || initialBrowseLoaded) return;
-    setInitialBrowseLoaded(true);
-    let cancelled = false;
+    if (activeTab !== 'background' || initialBrowseLoadedRef.current) return;
+    initialBrowseLoadedRef.current = true;
+    const reqId = ++searchReqIdRef.current;
     setLiveLoading(true);
     searchSteamBackgroundsLive('', { filter: 'all', count: 30 })
       .then((result) => {
-        if (cancelled) return;
+        if (reqId !== searchReqIdRef.current) return;
         if (result.items.length > 0) {
           setLiveResults((prev) => mergeUniqueBackgrounds(prev, result.items));
           setNextCursor(result.nextCursor);
@@ -397,12 +419,11 @@ export function StudioLeftPanel({
         }
       })
       .finally(() => {
-        if (!cancelled) setLiveLoading(false);
+        if (reqId === searchReqIdRef.current) {
+          setLiveLoading(false);
+        }
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeTab, initialBrowseLoaded]);
+  }, [activeTab]);
 
   // Infinite scroll inside the background catalog panel
   useEffect(() => {
@@ -422,12 +443,7 @@ export function StudioLeftPanel({
     return () => observer.disconnect();
   });
 
-  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      void runLiveSteamSearch();
-    }
-  };
+
 
   const handleAddImgUrl = (e: React.FormEvent) => {
     e.preventDefault();
@@ -450,11 +466,11 @@ export function StudioLeftPanel({
   };
 
   const tabs: Array<{ id: StudioToolTab; label: string; icon: typeof ImageIcon }> = [
-    { id: 'background', label: 'ФОН', icon: ImageIcon },
-    { id: 'character', label: 'ПЕРСОНАЖ', icon: UserSquare2 },
-    { id: 'text', label: 'ТЕКСТ', icon: Type },
-    { id: 'frame', label: 'РАМКА', icon: Frame },
-    { id: 'effects', label: 'ЭФФЕКТЫ', icon: Sparkles },
+    { id: 'background', label: 'Фон', icon: ImageIcon },
+    { id: 'character', label: 'Изображение', icon: UserSquare2 },
+    { id: 'text', label: 'Текст', icon: Type },
+    { id: 'frame', label: 'Рамка', icon: Frame },
+    { id: 'effects', label: 'Эффекты', icon: Sparkles },
   ];
 
   const visibleTextAnims = showAllTextAnims
@@ -478,7 +494,7 @@ export function StudioLeftPanel({
         <div
           role="tablist"
           aria-label="Разделы конструктора"
-          className="grid grid-cols-5 gap-1 rounded-xl bg-[#0d0d0f] p-1 border border-white/[0.06]"
+          className="grid grid-cols-[0.75fr_1.48fr_0.82fr_0.88fr_1.07fr] gap-1 rounded-xl bg-[#0d0d0f] p-1 border border-white/[0.06]"
         >
           {tabs.map((tab) => {
             const Icon = tab.icon;
@@ -490,14 +506,14 @@ export function StudioLeftPanel({
                 role="tab"
                 aria-selected={isActive}
                 onClick={() => onTabChange(tab.id)}
-                className={`flex flex-col items-center justify-center gap-1 rounded-lg py-2 px-0.5 transition-colors cursor-pointer ${
+                className={`flex min-w-0 flex-col items-center justify-center gap-1 rounded-lg py-2 px-1 transition-colors cursor-pointer ${
                   isActive
                     ? 'bg-white text-[#0d0d0f] shadow-sm'
                     : 'text-[#a1a1aa] hover:bg-white/[0.05] hover:text-white'
                 }`}
               >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span className="text-[8.5px] font-semibold leading-tight tracking-normal whitespace-nowrap">
+                <Icon className="h-4 w-4 shrink-0 stroke-[1.9]" />
+                <span className="text-[10px] font-semibold leading-tight tracking-tight whitespace-nowrap">
                   {tab.label}
                 </span>
               </button>
@@ -518,8 +534,11 @@ export function StudioLeftPanel({
               <div className="border-b border-white/[0.08] pb-4">
                 <SteamAvatarsSection
                   selectedAvatar={steamAvatar}
+                  selectedAvatarFrame={steamAvatarFrame}
                   onSelectAvatar={onSelectSteamAvatar}
                   onClearAvatar={onClearSteamAvatar}
+                  onSelectAvatarFrame={onSelectSteamAvatarFrame}
+                  onClearAvatarFrame={onClearSteamAvatarFrame}
                 />
               </div>
             )}
@@ -539,7 +558,6 @@ export function StudioLeftPanel({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  onKeyDown={handleSearchKeyDown}
                   placeholder="Название, AppID или ссылка Steam..."
                   className="w-full rounded-xl border border-white/[0.08] bg-[#1c1c1f] pl-8 pr-2.5 py-2.5 text-xs text-white placeholder-[#71717a] focus:border-white/30 focus:outline-none"
                 />
@@ -553,7 +571,7 @@ export function StudioLeftPanel({
                 {liveLoading ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
-                  <span>Поиск</span>
+                  <span>Найти</span>
                 )}
               </button>
             </form>
@@ -709,6 +727,21 @@ export function StudioLeftPanel({
               <span>Загрузить свой фон (PNG / MP4 / WebM)</span>
             </button>
 
+            {onOpenProfileImport && (
+              <button
+                type="button"
+                onClick={onOpenProfileImport}
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#66c0f4]/35 bg-[#66c0f4]/10 px-3 py-2.5 text-xs font-medium text-[#d7eefc] hover:bg-[#66c0f4]/20 hover:text-white transition-colors cursor-pointer"
+              >
+                <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[#66c0f4]" />
+                <span>Импорт из профиля Steam</span>
+              </button>
+            )}
+
+            <p className="rounded-lg border border-white/[0.06] bg-[#0d0d0f]/70 px-2.5 py-2 text-[11px] leading-snug text-[#9aa5b4]">
+              Свой фон нельзя загрузить в Steam как фон профиля — он нужен, чтобы нарезать общий фон вместе со слоями и витринами (или примерить макет).
+            </p>
+
             {background.isVideo && (
               <div className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#1c1c1f] px-3 py-2">
                 <span className="text-xs text-[#e4e4e7] truncate">
@@ -717,15 +750,15 @@ export function StudioLeftPanel({
                 <button
                   type="button"
                   onClick={onToggleVideoPlay}
-                  className="inline-flex items-center gap-1 rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0d0d0f] cursor-pointer shrink-0"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-[#0d0d0f] cursor-pointer shrink-0"
                 >
                   {isVideoPlaying ? (
                     <>
-                      <Pause className="h-3 w-3" /> Пауза
+                      <Pause className="h-3.5 w-3.5 stroke-[2.25] fill-current" /> Пауза
                     </>
                   ) : (
                     <>
-                      <Play className="h-3 w-3" /> Старт
+                      <Play className="h-3.5 w-3.5 stroke-[2.25] fill-current" /> Старт
                     </>
                   )}
                 </button>
@@ -845,51 +878,77 @@ export function StudioLeftPanel({
             )}
 
             {/* Background Transform */}
-            <div className="rounded-xl border border-white/[0.06] bg-[#1c1c1f] p-3.5 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-white">
-                  Масштаб фона
-                </span>
-                <button
-                  type="button"
-                  onClick={onResetBgTransform}
-                  title="Сбросить"
-                  className="text-[#a1a1aa] hover:text-white cursor-pointer"
+            {(() => {
+              const isSteamBg = background.sourceType !== 'file' && Boolean(background.url);
+              const isTransformed =
+                Math.abs(bgTransform.zoom - 1) > 0.001 ||
+                Math.abs(bgTransform.x) > 0.5 ||
+                Math.abs(bgTransform.y) > 0.5;
+              const showSteamZoomWarning = isSteamBg && isTransformed;
+              return (
+                <div
+                  className={`rounded-xl border p-3.5 space-y-3 ${
+                    showSteamZoomWarning
+                      ? 'border-amber-500/45 bg-amber-500/[0.07]'
+                      : 'border-white/[0.06] bg-[#1c1c1f]'
+                  }`}
                 >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                </button>
-              </div>
-              <PercentSlider
-                label="Zoom"
-                min={50}
-                max={250}
-                step={5}
-                value={Math.round(bgTransform.zoom * 100)}
-                onChange={(pct) => onChangeBgTransform({ zoom: pct / 100 })}
-              />
-              <p className="text-[11px] text-[#71717a]">
-                {bgLocked
-                  ? 'Фон закреплён — снимите замок в «Слои», чтобы двигать мышкой.'
-                  : 'Перетаскивайте фон прямо на холсте.'}
-              </p>
-            </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-white">
+                      Масштаб фона
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onResetBgTransform}
+                      title="Сбросить масштаб и сдвиг фона"
+                      className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                        showSteamZoomWarning
+                          ? 'bg-amber-400 text-[#0d0d0f] font-semibold hover:bg-amber-300'
+                          : 'text-[#a1a1aa] hover:bg-white/[0.08] hover:text-white'
+                      }`}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5 stroke-[2.2]" />
+                      {showSteamZoomWarning && <span>Вернуть 100%</span>}
+                    </button>
+                  </div>
+                  <PercentSlider
+                    label="Zoom"
+                    min={50}
+                    max={250}
+                    step={5}
+                    value={Math.round(bgTransform.zoom * 100)}
+                    onChange={(pct) => onChangeBgTransform({ zoom: pct / 100 })}
+                  />
+                  {showSteamZoomWarning && (
+                    <p className="text-[11px] leading-snug text-amber-200">
+                      Для фона Steam масштаб и сдвиг могут сместить совпадение витрин в реальном профиле — рекомендуется оставить 100%.
+                    </p>
+                  )}
+                  <p className="text-[11px] text-[#71717a]">
+                    {bgLocked
+                      ? 'Фон закреплён — снимите замок в «Слои», чтобы двигать мышкой.'
+                      : 'Перетаскивайте фон прямо на холсте.'}
+                  </p>
+                </div>
+              );
+            })()}
           </div>
         )}
 
-        {/* ================= 2. ПЕРСОНАЖ ================= */}
+        {/* ================= 2. ИЗОБРАЖЕНИЕ ================= */}
         {activeTab === 'character' && (
           <div className="space-y-3.5">
-            <h3 className="text-sm font-semibold text-white">Настройка персонажа</h3>
+            <h3 className="text-sm font-semibold text-white">Настройка изображения</h3>
 
             {/* Dashed upload box matching reference */}
             <div className="rounded-xl border border-white/[0.06] bg-[#1c1c1f] p-3.5 space-y-2.5">
               <span className="block text-xs font-medium text-[#e4e4e7]">
-                Загрузить персонажа
+                Загрузить изображение
               </span>
               <input
                 ref={imgFileRef}
                 type="file"
-                accept="image/*"
+                accept="image/*,.gif"
                 className="hidden"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
@@ -905,10 +964,14 @@ export function StudioLeftPanel({
                 <Paperclip className="h-4 w-4 text-[#a1a1aa] shrink-0" />
                 <div className="min-w-0 flex-1">
                   <p className="text-[10px] text-[#71717a]">
-                    {selectedImg ? 'Загружено:' : 'Выберите PNG / JPG / WebP'}
+                    {selectedImg
+                      ? selectedImg.isAnimatedGif
+                        ? 'GIF-анимация загружена:'
+                        : 'Загружено:'
+                      : 'Выберите PNG / JPG / WebP / GIF'}
                   </p>
                   <p className="text-xs font-medium text-white truncate">
-                    {selectedImg ? selectedImg.name : 'Добавить изображение персонажа'}
+                    {selectedImg ? selectedImg.name : 'Добавить изображение или GIF'}
                   </p>
                 </div>
               </button>
@@ -1074,6 +1137,92 @@ export function StudioLeftPanel({
                   <span>Отразить по горизонтали</span>
                 </button>
               )}
+
+              {/* Non-destructive Crop controls */}
+              {selectedImg && (() => {
+                const cx = selectedImg.cropX ?? 0;
+                const cy = selectedImg.cropY ?? 0;
+                const cw = selectedImg.cropW ?? 1;
+                const ch = selectedImg.cropH ?? 1;
+                const hasCrop = cx > 0.001 || cy > 0.001 || cw < 0.999 || ch < 0.999;
+                return (
+                  <div className="border-t border-white/[0.06] pt-3 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-[#e4e4e7]">
+                        Обрезка (Crop)
+                      </span>
+                      <button
+                        type="button"
+                        disabled={!hasCrop}
+                        onClick={() =>
+                          onUpdateLayer(selectedImg.id, {
+                            cropX: 0,
+                            cropY: 0,
+                            cropW: 1,
+                            cropH: 1,
+                          })
+                        }
+                        className="inline-flex items-center gap-1 text-[10px] text-[#a1a1aa] hover:text-white disabled:opacity-30 cursor-pointer"
+                      >
+                        <RotateCcw className="h-3 w-3 stroke-[2.2]" />
+                        <span>Сброс</span>
+                      </button>
+                    </div>
+                    <PercentSlider
+                      label="Сдвиг X"
+                      min={0}
+                      max={80}
+                      step={1}
+                      value={Math.round(cx * 100)}
+                      onChange={(pct) => {
+                        const nextX = pct / 100;
+                        const maxW = Math.max(0.1, 1 - nextX);
+                        onUpdateLayer(selectedImg.id, {
+                          cropX: nextX,
+                          cropW: Math.min(cw, maxW),
+                        });
+                      }}
+                    />
+                    <PercentSlider
+                      label="Сдвиг Y"
+                      min={0}
+                      max={80}
+                      step={1}
+                      value={Math.round(cy * 100)}
+                      onChange={(pct) => {
+                        const nextY = pct / 100;
+                        const maxH = Math.max(0.1, 1 - nextY);
+                        onUpdateLayer(selectedImg.id, {
+                          cropY: nextY,
+                          cropH: Math.min(ch, maxH),
+                        });
+                      }}
+                    />
+                    <PercentSlider
+                      label="Ширина"
+                      min={10}
+                      max={100}
+                      step={1}
+                      value={Math.round(cw * 100)}
+                      onChange={(pct) => {
+                        const nextW = Math.min(pct / 100, Math.max(0.1, 1 - cx));
+                        onUpdateLayer(selectedImg.id, { cropW: nextW });
+                      }}
+                    />
+                    <PercentSlider
+                      label="Высота"
+                      min={10}
+                      max={100}
+                      step={1}
+                      value={Math.round(ch * 100)}
+                      onChange={(pct) => {
+                        const nextH = Math.min(pct / 100, Math.max(0.1, 1 - cy));
+                        onUpdateLayer(selectedImg.id, { cropH: nextH });
+                      }}
+                    />
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Card: Анимация (Нет | Дыхание | Волна | Полёт) */}
@@ -1118,10 +1267,10 @@ export function StudioLeftPanel({
               />
             </div>
 
-            {/* Card: Эффекты персонажа */}
+            {/* Card: Эффекты изображения */}
             <div className="rounded-xl border border-white/[0.06] bg-[#1c1c1f] p-3.5 space-y-3">
               <span className="block text-xs font-semibold text-white">
-                Эффекты персонажа
+                Эффекты изображения
               </span>
 
               <div className="grid grid-cols-3 gap-1 rounded-xl bg-[#0d0d0f] p-1 border border-white/[0.05]">
@@ -1252,7 +1401,7 @@ export function StudioLeftPanel({
               </button>
             </div>
 
-            {/* Card: Коррекция (Яркость, Тон, Насыщенность) */}
+            {/* Card: Коррекция (Яркость, Контраст, Тон, Насыщенность) */}
             <div className="rounded-xl border border-white/[0.06] bg-[#1c1c1f] p-3.5 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-white">Коррекция</span>
@@ -1263,11 +1412,13 @@ export function StudioLeftPanel({
                     selectedImg &&
                     onUpdateLayer(selectedImg.id, {
                       brightness: 1,
+                      contrast: 1,
                       hue: 0,
                       saturation: 1,
                     })
                   }
                   className="text-[#a1a1aa] hover:text-white disabled:opacity-30 cursor-pointer"
+                  title="Сбросить цветокоррекцию"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                 </button>
@@ -1281,6 +1432,17 @@ export function StudioLeftPanel({
                 formatValue={(v) => `${v.toFixed(2).replace('.', ',')}x`}
                 onChange={(v) =>
                   selectedImg && onUpdateLayer(selectedImg.id, { brightness: v })
+                }
+              />
+              <PercentSlider
+                label="Контраст"
+                min={0.5}
+                max={2}
+                step={0.05}
+                value={selectedImg?.contrast ?? 1}
+                formatValue={(v) => `${v.toFixed(2).replace('.', ',')}x`}
+                onChange={(v) =>
+                  selectedImg && onUpdateLayer(selectedImg.id, { contrast: v })
                 }
               />
               <PercentSlider
@@ -1306,6 +1468,193 @@ export function StudioLeftPanel({
                 }
               />
             </div>
+
+            {/* Card: Обводка и анимация контура (из Нарезки медиа) */}
+            {(() => {
+              const contour: ContourEffectSettings =
+                selectedImg?.contourEffect ?? DEFAULT_CONTOUR_SETTINGS;
+              const patchContour = (patch: Partial<ContourEffectSettings>) => {
+                if (!selectedImg) return;
+                onUpdateLayer(selectedImg.id, {
+                  contourEffect: {
+                    ...DEFAULT_CONTOUR_SETTINGS,
+                    ...selectedImg.contourEffect,
+                    ...patch,
+                  },
+                });
+              };
+              const usesSecondaryColor =
+                contour.mode === 'neon-wave' ||
+                contour.mode === 'chrome-edge' ||
+                contour.mode === 'soft-glow';
+
+              return (
+                <div className="rounded-xl border border-white/[0.06] bg-[#1c1c1f] p-3.5 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-white">
+                      Обводка и анимация контура
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!selectedImg || contour.mode === 'none'}
+                      onClick={() => patchContour(DEFAULT_CONTOUR_SETTINGS)}
+                      className="text-[#a1a1aa] hover:text-white disabled:opacity-30 cursor-pointer"
+                      title="Сбросить обводку"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#0d0d0f] p-1 border border-white/[0.05]">
+                    {CONTOUR_EFFECT_OPTIONS.map((opt) => {
+                      const active = contour.mode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={!selectedImg}
+                          title={opt.desc}
+                          onClick={() => patchContour({ mode: opt.id })}
+                          className={`rounded-lg py-1.5 px-2 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 ${
+                            active
+                              ? 'bg-white text-[#0d0d0f] font-semibold'
+                              : 'text-[#a1a1aa] hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {contour.mode !== 'none' && (
+                    <>
+                      <div className="space-y-1.5">
+                        <span className="block text-[11px] text-[#a1a1aa]">
+                          Основной цвет
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {CONTOUR_SWATCHES.map((hex) => {
+                            const isActive =
+                              contour.color.toLowerCase() === hex.toLowerCase();
+                            return (
+                              <button
+                                key={hex}
+                                type="button"
+                                disabled={!selectedImg}
+                                aria-label={`Цвет контура ${hex}`}
+                                onClick={() => patchContour({ color: hex })}
+                                className={`h-5 w-5 rounded-full cursor-pointer disabled:opacity-40 ${
+                                  isActive
+                                    ? 'ring-2 ring-white ring-offset-1 ring-offset-[#1c1c1f]'
+                                    : 'border border-white/15'
+                                }`}
+                                style={{ backgroundColor: hex }}
+                              />
+                            );
+                          })}
+                          <label
+                            title="Свой цвет"
+                            className="h-5 w-5 rounded-full overflow-hidden border border-white/20 cursor-pointer"
+                            style={{
+                              background:
+                                'conic-gradient(#ef4444, #f59e0b, #22c55e, #06b6d4, #3b82f6, #a855f7, #ec4899, #ef4444)',
+                            }}
+                          >
+                            <input
+                              type="color"
+                              disabled={!selectedImg}
+                              value={contour.color}
+                              onChange={(e) => patchContour({ color: e.target.value })}
+                              className="sr-only"
+                            />
+                          </label>
+                        </div>
+                      </div>
+
+                      {usesSecondaryColor && (
+                        <div className="space-y-1.5">
+                          <span className="block text-[11px] text-[#a1a1aa]">
+                            Второй цвет
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {CONTOUR_SWATCHES.map((hex) => {
+                              const isActive =
+                                contour.secondaryColor.toLowerCase() ===
+                                hex.toLowerCase();
+                              return (
+                                <button
+                                  key={hex}
+                                  type="button"
+                                  disabled={!selectedImg}
+                                  aria-label={`Второй цвет контура ${hex}`}
+                                  onClick={() =>
+                                    patchContour({ secondaryColor: hex })
+                                  }
+                                  className={`h-5 w-5 rounded-full cursor-pointer disabled:opacity-40 ${
+                                    isActive
+                                      ? 'ring-2 ring-white ring-offset-1 ring-offset-[#1c1c1f]'
+                                      : 'border border-white/15'
+                                  }`}
+                                  style={{ backgroundColor: hex }}
+                                />
+                              );
+                            })}
+                            <label
+                              title="Свой второй цвет"
+                              className="h-5 w-5 rounded-full overflow-hidden border border-white/20 cursor-pointer"
+                              style={{
+                                background:
+                                  'conic-gradient(#ef4444, #f59e0b, #22c55e, #06b6d4, #3b82f6, #a855f7, #ec4899, #ef4444)',
+                              }}
+                            >
+                              <input
+                                type="color"
+                                disabled={!selectedImg}
+                                value={contour.secondaryColor}
+                                onChange={(e) =>
+                                  patchContour({ secondaryColor: e.target.value })
+                                }
+                                className="sr-only"
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      )}
+
+                      <PercentSlider
+                        label="Толщина"
+                        min={1}
+                        max={14}
+                        step={1}
+                        value={contour.width}
+                        suffix=" px"
+                        onChange={(v) => patchContour({ width: v })}
+                      />
+                      <PercentSlider
+                        label="Интенсивность"
+                        min={10}
+                        max={100}
+                        step={5}
+                        value={contour.intensity}
+                        onChange={(v) => patchContour({ intensity: v })}
+                      />
+                      {contour.mode !== 'outline' && (
+                        <PercentSlider
+                          label="Скорость"
+                          min={0.3}
+                          max={2.5}
+                          step={0.1}
+                          value={contour.speed}
+                          formatValue={(v) => `${v.toFixed(1).replace('.', ',')}×`}
+                          onChange={(v) => patchContour({ speed: v })}
+                        />
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
 

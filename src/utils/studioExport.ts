@@ -33,6 +33,13 @@ import {
   drawStyledTextOnCanvas,
   getCharAnimTransform,
 } from './studioEffects';
+import {
+  getCachedAnimatedGif,
+  getGifFrameAtTime,
+  isLikelyGifUrl,
+  loadAnimatedGif,
+  type CachedAnimatedGif,
+} from './animatedGifCache';
 
 export interface StudioExportExtraZone {
   id: BuilderZoneId;
@@ -97,6 +104,25 @@ export function isSceneAnimated(opts: {
         (l as TextLayer).animMode &&
         (l as TextLayer).animMode !== 'none'
     )
+  ) {
+    return true;
+  }
+  if (
+    opts.groupFlags.character.visible &&
+    opts.layers.some((l) => {
+      if (!l.visible || l.type !== 'image') return false;
+      const im = l as ImageLayer;
+      const hasAnimatedContour =
+        Boolean(im.contourEffect) &&
+        im.contourEffect!.mode !== 'none' &&
+        im.contourEffect!.mode !== 'outline' &&
+        im.contourEffect!.intensity > 0;
+      return (
+        im.isAnimatedGif ||
+        Boolean(getCachedAnimatedGif(im.src)) ||
+        hasAnimatedContour
+      );
+    })
   ) {
     return true;
   }
@@ -212,16 +238,32 @@ export async function exportStudioToZip(
       : null;
 
   const loadedLayerImgs = new Map<string, HTMLImageElement>();
+  const loadedLayerGifs = new Map<string, CachedAnimatedGif>();
   for (const layer of layers) {
     if (layer.type === 'image' && layer.visible) {
+      const im = layer as ImageLayer;
+      if (im.isAnimatedGif || im.localBlob || isLikelyGifUrl(im.src, im.mimeType, im.name)) {
+        const gif = await loadAnimatedGif(im.src, {
+          blob: im.localBlob,
+          mimeType: im.mimeType,
+          name: im.name,
+        });
+        if (gif) {
+          loadedLayerGifs.set(layer.id, gif);
+          continue;
+        }
+      }
       const img = await loadImg(layer.src);
       if (img) loadedLayerImgs.set(layer.id, img);
     }
   }
 
+  // Re-evaluate animation state after actually decoding any GIF layers
+  const effectiveAnimated = animated || loadedLayerGifs.size > 0;
+
   // Supersample static PNG exports at 2x for razor-sharp text, frames, and edges
   // (GIF stays 1x for fast encoding and keeping files under Steam's 5 MB limit).
-  const ss = animated ? 1 : 2;
+  const ss = effectiveAnimated ? 1 : 2;
   const renderW = worldW * ss;
   const renderH = worldH * ss;
 
@@ -325,7 +367,8 @@ export async function exportStudioToZip(
             const ly = layer.y - bounds.y;
 
             if (layer.type === 'image') {
-              const img = loadedLayerImgs.get(layer.id);
+              const gif = loadedLayerGifs.get(layer.id);
+              const img = gif ? getGifFrameAtTime(gif, timeSec) : loadedLayerImgs.get(layer.id);
               const im = layer as ImageLayer;
               if (img) {
                 gCtx.translate(lx, ly);
@@ -333,7 +376,7 @@ export async function exportStudioToZip(
                 const sx = (im.flipX ? -1 : 1) * Math.abs(im.scaleX);
                 const sy = Math.abs(im.scaleY);
                 gCtx.scale(sx, sy);
-                drawCharacterImageOnCanvas(gCtx, img, im, im.width, im.height);
+                drawCharacterImageOnCanvas(gCtx, img, im, im.width, im.height, timeSec);
               }
             } else {
               const tx = layer as TextLayer;
@@ -468,7 +511,7 @@ export async function exportStudioToZip(
   const outputFiles: Array<{ name: string; sizeBytes: number; overLimit: boolean }> = [];
 
   try {
-    if (!animated) {
+    if (!effectiveAnimated) {
       onProgress?.(40, 'Рендер PNG в высоком качестве...');
       await drawSceneAtTime(0);
 
@@ -611,8 +654,21 @@ export async function exportStudioToZip(
           ? await loadVideo(zone.scene.effectSettings.assetUrl)
           : null;
       const zLayerImgs = new Map<string, HTMLImageElement>();
+      const zLayerGifs = new Map<string, CachedAnimatedGif>();
       for (const l of zone.scene.layers) {
         if (l.type === 'image' && l.visible) {
+          const imLayer = l as ImageLayer;
+          if (imLayer.isAnimatedGif || imLayer.localBlob || isLikelyGifUrl(imLayer.src, imLayer.mimeType, imLayer.name)) {
+            const gif = await loadAnimatedGif(imLayer.src, {
+              blob: imLayer.localBlob,
+              mimeType: imLayer.mimeType,
+              name: imLayer.name,
+            });
+            if (gif) {
+              zLayerGifs.set(l.id, gif);
+              continue;
+            }
+          }
           const im = await loadImg(l.src);
           if (im) zLayerImgs.set(l.id, im);
         }
@@ -681,12 +737,13 @@ export async function exportStudioToZip(
               zgCtx.globalAlpha = l.opacity;
               zgCtx.translate(l.x - zBounds.x, l.y - zBounds.y);
               if (l.type === 'image') {
-                const imEl = zLayerImgs.get(l.id);
+                const gif = zLayerGifs.get(l.id);
+                const imEl = gif ? getGifFrameAtTime(gif, tSec) : zLayerImgs.get(l.id);
                 const im = l as ImageLayer;
                 if (imEl) {
                   zgCtx.rotate((im.rotation * Math.PI) / 180);
                   zgCtx.scale((im.flipX ? -1 : 1) * Math.abs(im.scaleX), Math.abs(im.scaleY));
-                  drawCharacterImageOnCanvas(zgCtx, imEl, im, im.width, im.height);
+                  drawCharacterImageOnCanvas(zgCtx, imEl, im, im.width, im.height, tSec);
                 }
               } else {
                 const tx = l as TextLayer;
@@ -856,7 +913,7 @@ export async function exportStudioToZip(
       zipFilename: opts.zipFilename,
       mode: opts.mode ?? 'artwork',
       workshopRows: opts.workshopRows ?? 1,
-      isGif: animated,
+      isGif: effectiveAnimated,
       slots: allReadmeSlots,
       files: outputFiles,
     });
@@ -867,7 +924,7 @@ export async function exportStudioToZip(
     saveAs(archive, zipFilename);
     onProgress?.(100, 'Готово');
 
-    return { isGif: animated, files: outputFiles };
+    return { isGif: effectiveAnimated, files: outputFiles };
   } finally {
     if (bgVideo) {
       bgVideo.pause();
@@ -893,7 +950,7 @@ const MODE_TITLES: Record<ShowcaseMode, string> = {
   avatar: 'Аватар профиля Steam (184 × 184 px)',
 };
 
-function buildSteamUploadReadme(params: {
+export function buildSteamUploadReadme(params: {
   zipFilename: string;
   mode: ShowcaseMode;
   workshopRows: WorkshopRows;

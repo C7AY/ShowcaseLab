@@ -1,10 +1,15 @@
-export const DEFAULT_GITHUB_REPO = 'steamcraft-studio/steamcraft-presets';
-const STORAGE_KEY = 'steamcraft-github-repo';
+export const DEFAULT_GITHUB_REPO = 'showcaselab-studio/showcaselab-presets';
+const STORAGE_KEY = 'showcaselab-github-repo';
+const LEGACY_STORAGE_KEY = 'steamcraft-github-repo';
 
 export function getConfiguredGithubRepo(): string {
   try {
-    const saved = localStorage.getItem(STORAGE_KEY)?.trim();
-    if (saved && /^[^/\s]+\/[^/\s]+$/.test(saved)) {
+    const saved = (localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem(LEGACY_STORAGE_KEY))?.trim();
+    if (
+      saved &&
+      /^[^/\s]+\/[^/\s]+$/.test(saved) &&
+      saved !== 'steamcraft-studio/steamcraft-presets'
+    ) {
       return saved;
     }
   } catch {

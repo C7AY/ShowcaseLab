@@ -1,5 +1,6 @@
 import type {
   SecondaryShowcaseConfig,
+  ShowcaseFamily,
   ShowcaseMode,
   SlotRect,
   WorkshopRows,
@@ -250,3 +251,79 @@ export function getSecondaryShowcaseSlots(
     y: slot.y + shiftY,
   }));
 }
+
+export const SHOWCASE_LIMITS = {
+  TOTAL: 6,
+  PER_FAMILY: 2,
+} as const;
+
+export const SHOWCASE_FAMILY_LABELS: Record<ShowcaseFamily, string> = {
+  featured: 'Избранные иллюстрации',
+  artwork: 'Витрина иллюстраций',
+  workshop: 'Моя мастерская',
+};
+
+export function getShowcaseFamily(mode: ShowcaseMode): ShowcaseFamily {
+  if (mode === 'featured' || mode === 'adaptive') return 'featured';
+  if (mode === 'workshop') return 'workshop';
+  return 'artwork';
+}
+
+export function getDefaultShowcaseTitle(mode: ShowcaseMode): string {
+  switch (mode) {
+    case 'featured':
+    case 'adaptive':
+      return 'Избранная иллюстрация';
+    case 'workshop':
+      return 'Моя мастерская';
+    case 'triple':
+      return 'Тройная витрина иллюстраций';
+    default:
+      return 'Витрина иллюстраций';
+  }
+}
+
+export interface StackableShowcaseInput {
+  id: string;
+  mode: Exclude<ShowcaseMode, 'avatar'>;
+  height: number;
+  gapY: number;
+  workshopRows: WorkshopRows;
+}
+
+/**
+ * Computes exact stacked 1920px Steam slot coordinates for up to 6 ordered showcases.
+ * Reordering the input array immediately swaps showcase positions cleanly.
+ */
+export function getStackedShowcaseSlots(
+  showcases: StackableShowcaseInput[]
+): Map<string, SlotRect[]> {
+  const result = new Map<string, SlotRect[]>();
+  let cursorY: number = STEAM_GRID.SHOWCASE_Y;
+
+  showcases.forEach((sc, idx) => {
+    const gap = idx === 0 ? 0 : Math.max(20, Math.min(240, Math.round(sc.gapY || 92)));
+    const targetTop = idx === 0 ? STEAM_GRID.SHOWCASE_Y : cursorY + gap;
+    const clampedH = Math.max(120, Math.min(STEAM_GRID.MAX_HEIGHT, Math.round(sc.height || 500)));
+    const baseSlots = getShowcaseSlots(sc.mode, clampedH, sc.workshopRows);
+    const baseTop = baseSlots.length > 0 ? Math.min(...baseSlots.map((s) => s.y)) : STEAM_GRID.SHOWCASE_Y;
+    const shiftY = targetTop - baseTop;
+    const prefix = idx === 0 ? '' : `sc${idx + 1}_`;
+
+    const positioned = baseSlots.map((slot) => ({
+      ...slot,
+      id: `${sc.id}-${slot.id}`,
+      label: showcases.length > 1 ? `${idx + 1} · ${slot.label}` : slot.label,
+      filename: `${prefix}${slot.filename}`,
+      y: slot.y + shiftY,
+    }));
+
+    result.set(sc.id, positioned);
+    if (positioned.length > 0) {
+      cursorY = Math.max(...positioned.map((s) => s.y + s.height));
+    }
+  });
+
+  return result;
+}
+

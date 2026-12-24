@@ -22,10 +22,15 @@ import {
   type SteamThemeId,
 } from '../components/preview/steamThemes';
 import { STEAM_BACKGROUNDS } from '../data/backgrounds';
-import type { BuilderDraft } from '../types/builder';
+import type { BuilderDraft, SteamProfileBadge } from '../types/builder';
 import type { PageId } from '../types/navigation';
 import { getBuilderDraftSnapshot, loadBuilderDraft } from '../utils/draftStorage';
-import { getSecondaryShowcaseSlots, getShowcaseSlots } from '../utils/steamGeometry';
+import {
+  getDefaultShowcaseTitle,
+  getSecondaryShowcaseSlots,
+  getShowcaseSlots,
+  getStackedShowcaseSlots,
+} from '../utils/steamGeometry';
 
 interface ProfilePreviewPageProps {
   onNavigate: (pageId: PageId) => void;
@@ -254,6 +259,7 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
   const [sharedBgVideo, setSharedBgVideo] = useState<HTMLVideoElement | null>(null);
   const [avatarUrl, setAvatarUrl] = useState<string>('');
   const [avatarFrameUrl, setAvatarFrameUrl] = useState<string | null>(null);
+  const [profileBadge, setProfileBadge] = useState<SteamProfileBadge | null>(null);
   const [customShowcaseUrl, setCustomShowcaseUrl] = useState<string | null>(null);
   const [builderDraft, setBuilderDraft] = useState<BuilderDraft | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -272,33 +278,45 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
     };
   }, []);
 
+  const applyDraftFields = (draft: BuilderDraft) => {
+    setBuilderDraft(draft);
+    if (draft.secondaryShowcase?.enabled) {
+      setShowSecondShowcase(true);
+    }
+    if (draft.background.url) {
+      setBgUrl(draft.background.url);
+      setBgIsVideo(draft.background.isVideo);
+      if (!draft.background.isVideo) setSharedBgVideo(null);
+    }
+    if (draft.steamAvatar?.gifUrl) {
+      setAvatarUrl(draft.steamAvatar.gifUrl);
+    }
+    setAvatarFrameUrl(draft.steamAvatarFrame?.frameUrl ?? null);
+    if (draft.steamProfileMeta) {
+      if (draft.steamProfileMeta.personaName) {
+        setNickname(draft.steamProfileMeta.personaName);
+      }
+      if (typeof draft.steamProfileMeta.level === 'number') {
+        setLevel(draft.steamProfileMeta.level);
+      }
+      if (draft.steamProfileMeta.summary !== undefined && draft.steamProfileMeta.summary !== null) {
+        setSummary(draft.steamProfileMeta.summary);
+      }
+      setProfileBadge(draft.steamProfileMeta.badge ?? null);
+    }
+  };
+
   const syncFromBuilder = () => {
     const snap = getBuilderDraftSnapshot();
     if (snap) {
-      setBuilderDraft(snap);
-      if (snap.secondaryShowcase?.enabled) {
-        setShowSecondShowcase(true);
-      }
-      if (snap.background.url) {
-        setBgUrl(snap.background.url);
-        setBgIsVideo(snap.background.isVideo);
-        if (!snap.background.isVideo) setSharedBgVideo(null);
-      }
+      applyDraftFields(snap);
     }
 
     loadBuilderDraft()
       .then(({ draft, createdObjectUrls }) => {
         if (draft) {
           ownedUrlsRef.current.push(...createdObjectUrls);
-          setBuilderDraft(draft);
-          if (draft.secondaryShowcase?.enabled) {
-            setShowSecondShowcase(true);
-          }
-          if (draft.background.url) {
-            setBgUrl(draft.background.url);
-            setBgIsVideo(draft.background.isVideo);
-            if (!draft.background.isVideo) setSharedBgVideo(null);
-          }
+          applyDraftFields(draft);
         }
       })
       .catch(() => {
@@ -374,6 +392,12 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
       ? 'Тройная витрина иллюстраций'
       : 'Витрина иллюстраций';
   const showcaseHeight = Math.min(860, builderDraft?.showcaseHeight ?? 520);
+  const draftShowcases = builderDraft?.showcases?.length
+    ? builderDraft.showcases
+    : null;
+  const draftStackedSlots = draftShowcases
+    ? getStackedShowcaseSlots(draftShowcases)
+    : null;
   const draftPrimarySlots = builderDraft
     ? getShowcaseSlots(
         builderDraft.mode,
@@ -382,7 +406,10 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
       )
     : [];
   const draftSecondarySlots =
-    builderDraft && builderDraft.secondaryShowcase?.enabled && builderDraft.mode !== 'avatar'
+    builderDraft &&
+    !draftShowcases &&
+    builderDraft.secondaryShowcase?.enabled &&
+    builderDraft.mode !== 'avatar'
       ? getSecondaryShowcaseSlots(draftPrimarySlots, builderDraft.secondaryShowcase)
       : [];
 
@@ -550,14 +577,15 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
                         style={{ left: '-514px', top: '-34px' }}
                       />
                     )}
-                    {avatarFrameUrl && (
-                      <img
-                        src={avatarFrameUrl}
-                        alt="Рамка аватара"
-                        className="pointer-events-none absolute inset-0 z-10 h-full w-full scale-[1.22] object-contain"
-                      />
-                    )}
                   </div>
+                  {avatarFrameUrl && (
+                    <img
+                      src={avatarFrameUrl}
+                      alt="Рамка аватара"
+                      referrerPolicy="no-referrer"
+                      className="pointer-events-none absolute -inset-[11%] z-10 h-[122%] w-[122%] max-w-none object-contain"
+                    />
+                  )}
                 </div>
 
                 {/* Centered persona column (padding-inline: 36px 18px) */}
@@ -598,13 +626,34 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
 
                   {/* profile_header_badge (70px height, rgba(0,0,0,0.3)) */}
                   <div className="mb-[13px] flex h-[70px] items-center gap-2.5 rounded-[3px] bg-black/30 px-2 backdrop-blur-[12px]">
-                    <div className="flex h-[54px] w-[54px] shrink-0 items-center justify-center rounded-[2px] bg-[#1a222d]/90 text-[#66c0f4]">
-                      <Award className="h-7 w-7" />
-                    </div>
-                    <div className="min-w-0 text-[12px] leading-[16px]">
-                      <div className="truncate text-white">Дизайнер профилей</div>
-                      <div className="text-[#9b9b9b]">500 ед. опыта</div>
-                    </div>
+                    {profileBadge ? (
+                      <>
+                        <div className="flex h-[54px] w-[54px] shrink-0 items-center justify-center rounded-[2px] bg-[#1a222d]/60 p-0.5">
+                          <img
+                            src={profileBadge.iconUrl}
+                            alt={profileBadge.name}
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-contain"
+                          />
+                        </div>
+                        <div className="min-w-0 text-[12px] leading-[16px]">
+                          <div className="truncate text-white">{profileBadge.name}</div>
+                          {profileBadge.xp && (
+                            <div className="truncate text-[#9b9b9b]">{profileBadge.xp}</div>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="flex h-[54px] w-[54px] shrink-0 items-center justify-center rounded-[2px] bg-[#1a222d]/90 text-[#66c0f4]">
+                          <Award className="h-7 w-7" />
+                        </div>
+                        <div className="min-w-0 text-[12px] leading-[16px]">
+                          <div className="truncate text-white">Дизайнер профилей</div>
+                          <div className="text-[#9b9b9b]">500 ед. опыта</div>
+                        </div>
+                      </>
+                    )}
                   </div>
 
                   {/* profile_header_actions */}
@@ -641,172 +690,241 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
           <div className="flex flex-col items-start gap-3 lg:flex-row lg:justify-between">
             {/* LEFT COLUMN: 652px */}
             <div className="w-full min-w-0 space-y-3 lg:w-[652px]">
-              {/* profile_customization showcase */}
-              <section className="overflow-hidden rounded-[3px] bg-black/30 backdrop-blur-[20px]">
-                {!hideShowcaseHeader && (
-                  <div
-                    className="flex items-center justify-between gap-3 px-[10px] py-[5px] text-[16px] font-light leading-[30px] text-white"
-                    style={showcaseHeaderStyle}
-                  >
-                    <span className="truncate">{showcaseTitle}</span>
-                    <span className="shrink-0 font-mono text-[11px] text-[#c4c4c4]/80">
-                      {customShowcaseUrl
-                        ? 'Своё превью'
-                        : builderDraft
-                        ? 'Черновик Конструктора'
-                        : 'Демо'}
-                    </span>
-                  </div>
-                )}
-
-                <div className="px-[10px] pb-[11px] pt-[15px]">
-                  {customShowcaseUrl ? (
-                    <img
-                      src={customShowcaseUrl}
-                      alt="Пользовательская витрина"
-                      className="block max-h-[760px] w-full object-contain"
-                    />
-                  ) : builderDraft ? (
-                    <LiveDraftShowcase
-                      draft={builderDraft}
-                      slotsOverride={draftPrimarySlots.length > 0 ? draftPrimarySlots : undefined}
-                      sharedBgVideo={bgIsVideo ? sharedBgVideo : null}
-                      className="w-full"
-                    />
-                  ) : (
-                    <div className="flex gap-[8px]">
-                      <div
-                        className="w-[82.4%] overflow-hidden border border-black bg-[#0b0e14]"
-                        style={{ height: Math.min(480, Math.round(showcaseHeight * 0.65)) }}
-                      >
-                        {bgIsVideo ? (
-                          <video
-                            src={bgUrl}
-                            autoPlay
-                            muted
-                            loop
-                            playsInline
-                            className="h-full w-full object-cover object-left"
-                          />
-                        ) : (
-                          <img
-                            src={bgUrl}
-                            alt="Основная иллюстрация"
-                            className="h-full w-full object-cover object-left"
-                          />
-                        )}
-                      </div>
-                      <div
-                        className="w-[16.3%] overflow-hidden border border-black bg-[#0b0e14]"
-                        style={{ height: Math.min(480, Math.round(showcaseHeight * 0.65)) }}
-                      >
-                        {bgIsVideo ? (
-                          <video
-                            src={bgUrl}
-                            autoPlay
-                            muted
-                            loop
-                            playsInline
-                            className="h-full w-full object-cover object-right"
-                          />
-                        ) : (
-                          <img
-                            src={bgUrl}
-                            alt="Боковой слот"
-                            className="h-full w-full object-cover object-right"
-                          />
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Authentic screenshot_showcase_stats row */}
-                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#9b9b9b]">
-                    <div className="flex items-center gap-3">
-                      <span className="inline-flex items-center gap-1">
-                        <ThumbsUp className="h-3.5 w-3.5 text-[#66c0f4]" />
-                        <span>148</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <MessageSquare className="h-3.5 w-3.5 text-[#9b9b9b]" />
-                        <span>24</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <Sparkles className="h-3.5 w-3.5 text-[#e4ca63]" />
-                        <span>6</span>
-                      </span>
-                    </div>
-                    <span className="text-[11px] text-[#8f98a0]">
-                      Витрина иллюстраций
-                    </span>
-                  </div>
-                </div>
-              </section>
-
-              {/* Optional secondary stacked showcase synced with the exact same background & video frame */}
-              {(showSecondShowcase || draftSecondarySlots.length > 0) && (
+              {customShowcaseUrl ? (
                 <section className="overflow-hidden rounded-[3px] bg-black/30 backdrop-blur-[20px]">
                   {!hideShowcaseHeader && (
                     <div
                       className="flex items-center justify-between gap-3 px-[10px] py-[5px] text-[16px] font-light leading-[30px] text-white"
                       style={showcaseHeaderStyle}
                     >
-                      <span className="truncate">
-                        {builderDraft?.secondaryShowcase?.title || 'Витрина скриншотов'}
-                      </span>
+                      <span className="truncate">{showcaseTitle}</span>
                       <span className="shrink-0 font-mono text-[11px] text-[#c4c4c4]/80">
-                        Продолжение фона
+                        Своё превью
                       </span>
                     </div>
                   )}
                   <div className="px-[10px] pb-[11px] pt-[15px]">
-                    {builderDraft && draftSecondarySlots.length > 0 ? (
-                      <LiveDraftShowcase
-                        draft={builderDraft}
-                        slotsOverride={draftSecondarySlots}
-                        sceneOverride={builderDraft.secondaryScene}
-                        sharedBgVideo={bgIsVideo ? sharedBgVideo : null}
-                        className="w-full"
-                      />
-                    ) : (
-                      <div className="flex gap-[8px]">
-                        {[
-                          { widthClass: 'w-[82.4%]', leftPx: 492, label: 'Скриншот 1' },
-                          { widthClass: 'w-[16.3%]', leftPx: 1006, label: '2' },
-                        ].map((slot) => {
-                          const yOffset = Math.min(680, 262 + Math.round(showcaseHeight * 0.65) + 74);
-                          return (
-                            <div
-                              key={slot.label}
-                              className={`${slot.widthClass} relative h-[180px] overflow-hidden border border-black bg-[#0b0e14]`}
-                            >
-                              {bgIsVideo ? (
-                                <SyncedVideoCropCanvas
-                                  video={sharedBgVideo}
-                                  leftPx={slot.leftPx}
-                                  topPx={yOffset}
-                                  width={slot.label === '2' ? 100 : 506}
-                                  height={180}
-                                />
-                              ) : (
-                                <img
-                                  src={bgUrl}
-                                  alt={slot.label}
-                                  referrerPolicy="no-referrer"
-                                  className="absolute max-w-none h-auto w-[1920px]"
-                                  style={{
-                                    left: `${-slot.leftPx}px`,
-                                    top: `${-yOffset}px`,
-                                  }}
-                                />
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                    <img
+                      src={customShowcaseUrl}
+                      alt="Пользовательская витрина"
+                      className="block max-h-[760px] w-full object-contain"
+                    />
                   </div>
                 </section>
+              ) : builderDraft && draftShowcases && draftStackedSlots ? (
+                draftShowcases.map((sc, idx) => {
+                  const scSlots = draftStackedSlots.get(sc.id) ?? [];
+                  return (
+                    <section
+                      key={sc.id}
+                      className="overflow-hidden rounded-[3px] bg-black/30 backdrop-blur-[20px]"
+                    >
+                      {!hideShowcaseHeader && (
+                        <div
+                          className="flex items-center justify-between gap-3 px-[10px] py-[5px] text-[16px] font-light leading-[30px] text-white"
+                          style={showcaseHeaderStyle}
+                        >
+                          <span className="truncate">
+                            {sc.title || getDefaultShowcaseTitle(sc.mode)}
+                          </span>
+                          <span className="shrink-0 font-mono text-[11px] text-[#c4c4c4]/80">
+                            {idx === 0 ? 'Черновик Конструктора' : `Витрина ${idx + 1} · синхр. фон`}
+                          </span>
+                        </div>
+                      )}
+                      <div className="px-[10px] pb-[11px] pt-[15px]">
+                        <LiveDraftShowcase
+                          draft={builderDraft}
+                          slotsOverride={scSlots.length > 0 ? scSlots : undefined}
+                          sceneOverride={sc.scene}
+                          sharedBgVideo={bgIsVideo ? sharedBgVideo : null}
+                          className="w-full"
+                        />
+                        {idx === 0 && (
+                          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#9b9b9b]">
+                            <div className="flex items-center gap-3">
+                              <span className="inline-flex items-center gap-1">
+                                <ThumbsUp className="h-3.5 w-3.5 text-[#66c0f4]" />
+                                <span>148</span>
+                              </span>
+                              <span className="inline-flex items-center gap-1">
+                                <MessageSquare className="h-3.5 w-3.5 text-[#9b9b9b]" />
+                                <span>24</span>
+                              </span>
+                              <span className="inline-flex items-center gap-1">
+                                <Sparkles className="h-3.5 w-3.5 text-[#e4ca63]" />
+                                <span>6</span>
+                              </span>
+                            </div>
+                            <span className="text-[11px] text-[#8f98a0]">
+                              {sc.title || getDefaultShowcaseTitle(sc.mode)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </section>
+                  );
+                })
+              ) : (
+                <>
+                  {/* profile_customization showcase (legacy / demo) */}
+                  <section className="overflow-hidden rounded-[3px] bg-black/30 backdrop-blur-[20px]">
+                    {!hideShowcaseHeader && (
+                      <div
+                        className="flex items-center justify-between gap-3 px-[10px] py-[5px] text-[16px] font-light leading-[30px] text-white"
+                        style={showcaseHeaderStyle}
+                      >
+                        <span className="truncate">{showcaseTitle}</span>
+                        <span className="shrink-0 font-mono text-[11px] text-[#c4c4c4]/80">
+                          {builderDraft ? 'Черновик Конструктора' : 'Демо'}
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="px-[10px] pb-[11px] pt-[15px]">
+                      {builderDraft ? (
+                        <LiveDraftShowcase
+                          draft={builderDraft}
+                          slotsOverride={draftPrimarySlots.length > 0 ? draftPrimarySlots : undefined}
+                          sharedBgVideo={bgIsVideo ? sharedBgVideo : null}
+                          className="w-full"
+                        />
+                      ) : (
+                        <div className="flex gap-[8px]">
+                          <div
+                            className="w-[82.4%] overflow-hidden border border-black bg-[#0b0e14]"
+                            style={{ height: Math.min(480, Math.round(showcaseHeight * 0.65)) }}
+                          >
+                            {bgIsVideo ? (
+                              <video
+                                src={bgUrl}
+                                autoPlay
+                                muted
+                                loop
+                                playsInline
+                                className="h-full w-full object-cover object-left"
+                              />
+                            ) : (
+                              <img
+                                src={bgUrl}
+                                alt="Основная иллюстрация"
+                                className="h-full w-full object-cover object-left"
+                              />
+                            )}
+                          </div>
+                          <div
+                            className="w-[16.3%] overflow-hidden border border-black bg-[#0b0e14]"
+                            style={{ height: Math.min(480, Math.round(showcaseHeight * 0.65)) }}
+                          >
+                            {bgIsVideo ? (
+                              <video
+                                src={bgUrl}
+                                autoPlay
+                                muted
+                                loop
+                                playsInline
+                                className="h-full w-full object-cover object-right"
+                              />
+                            ) : (
+                              <img
+                                src={bgUrl}
+                                alt="Боковой слот"
+                                className="h-full w-full object-cover object-right"
+                              />
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Authentic screenshot_showcase_stats row */}
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#9b9b9b]">
+                        <div className="flex items-center gap-3">
+                          <span className="inline-flex items-center gap-1">
+                            <ThumbsUp className="h-3.5 w-3.5 text-[#66c0f4]" />
+                            <span>148</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1">
+                            <MessageSquare className="h-3.5 w-3.5 text-[#9b9b9b]" />
+                            <span>24</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1">
+                            <Sparkles className="h-3.5 w-3.5 text-[#e4ca63]" />
+                            <span>6</span>
+                          </span>
+                        </div>
+                        <span className="text-[11px] text-[#8f98a0]">
+                          Витрина иллюстраций
+                        </span>
+                      </div>
+                    </div>
+                  </section>
+
+                  {/* Optional secondary stacked showcase synced with the exact same background & video frame */}
+                  {(showSecondShowcase || draftSecondarySlots.length > 0) && (
+                    <section className="overflow-hidden rounded-[3px] bg-black/30 backdrop-blur-[20px]">
+                      {!hideShowcaseHeader && (
+                        <div
+                          className="flex items-center justify-between gap-3 px-[10px] py-[5px] text-[16px] font-light leading-[30px] text-white"
+                          style={showcaseHeaderStyle}
+                        >
+                          <span className="truncate">
+                            {builderDraft?.secondaryShowcase?.title || 'Витрина скриншотов'}
+                          </span>
+                          <span className="shrink-0 font-mono text-[11px] text-[#c4c4c4]/80">
+                            Продолжение фона
+                          </span>
+                        </div>
+                      )}
+                      <div className="px-[10px] pb-[11px] pt-[15px]">
+                        {builderDraft && draftSecondarySlots.length > 0 ? (
+                          <LiveDraftShowcase
+                            draft={builderDraft}
+                            slotsOverride={draftSecondarySlots}
+                            sceneOverride={builderDraft.secondaryScene}
+                            sharedBgVideo={bgIsVideo ? sharedBgVideo : null}
+                            className="w-full"
+                          />
+                        ) : (
+                          <div className="flex gap-[8px]">
+                            {[
+                              { widthClass: 'w-[82.4%]', leftPx: 492, label: 'Скриншот 1' },
+                              { widthClass: 'w-[16.3%]', leftPx: 1006, label: '2' },
+                            ].map((slot) => {
+                              const yOffset = Math.min(680, 262 + Math.round(showcaseHeight * 0.65) + 74);
+                              return (
+                                <div
+                                  key={slot.label}
+                                  className={`${slot.widthClass} relative h-[180px] overflow-hidden border border-black bg-[#0b0e14]`}
+                                >
+                                  {bgIsVideo ? (
+                                    <SyncedVideoCropCanvas
+                                      video={sharedBgVideo}
+                                      leftPx={slot.leftPx}
+                                      topPx={yOffset}
+                                      width={slot.label === '2' ? 100 : 506}
+                                      height={180}
+                                    />
+                                  ) : (
+                                    <img
+                                      src={bgUrl}
+                                      alt={slot.label}
+                                      referrerPolicy="no-referrer"
+                                      className="absolute max-w-none h-auto w-[1920px]"
+                                      style={{
+                                        left: `${-slot.leftPx}px`,
+                                        top: `${-yOffset}px`,
+                                      }}
+                                    />
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </section>
+                  )}
+                </>
               )}
 
               {/* Authentic profile_recentgame_header + recent_game cards */}

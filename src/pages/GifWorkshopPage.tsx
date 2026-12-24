@@ -3,6 +3,7 @@ import { saveAs } from 'file-saver';
 import JSZip from 'jszip';
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   Clock,
   Download,
@@ -11,11 +12,19 @@ import {
   Play,
   RotateCcw,
   Scissors,
+  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
 import type { ShowcaseMode, WorkshopRows } from '../types/builder';
 import type { PageId } from '../types/navigation';
+import {
+  CONTOUR_EFFECT_OPTIONS,
+  CONTOUR_SWATCHES,
+  DEFAULT_CONTOUR_SETTINGS,
+  drawContourEffect,
+  type ContourEffectSettings,
+} from '../utils/contourEffects';
 import {
   STEAM_GIF_LIMIT_BYTES,
   buildCssFilterString,
@@ -30,6 +39,8 @@ import {
 import {
   clearVideoHandoff,
   getVideoHandoff,
+  setBuilderImageHandoff,
+  setBuilderShowcaseBatchHandoff,
   setGifCompressorHandoff,
 } from '../utils/mediaHandoff';
 import {
@@ -38,6 +49,7 @@ import {
   getShowcaseBounds,
   getShowcaseSlots,
 } from '../utils/steamGeometry';
+import { buildSteamUploadReadme } from '../utils/studioExport';
 
 interface GifWorkshopPageProps {
   onNavigate: (pageId: PageId) => void;
@@ -105,13 +117,79 @@ function combineTimeParts(
   return Number(clamped.toFixed(1));
 }
 
+interface WorkshopSessionState {
+  media: LoadedMedia | null;
+  playerTime: number;
+  sliceMode: SliceMode;
+  workshopRows: WorkshopRows;
+  outputHeight: number;
+  cropMode: 'fit-showcase' | 'steam-1920';
+  startSec: number;
+  endSec: number;
+  fps: number;
+  maxColors: number;
+  filters: ColorFilters;
+  contourEffect: ContourEffectSettings;
+  results: SlicedSlotResult[];
+  zipBlob: Blob | null;
+  ownedUrls: string[];
+}
+
+// Module-level session store so switching tabs never drops loaded media or sliced results
+let savedWorkshopSession: WorkshopSessionState | null = null;
+
+function SlotContourOverlay({
+  width,
+  height,
+  settings,
+}: {
+  width: number;
+  height: number;
+  settings: ContourEffectSettings;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || settings.mode === 'none' || settings.intensity <= 0) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let rafId = 0;
+    const startedAt = performance.now();
+    const render = (now: number) => {
+      const cw = Math.max(16, Math.round(canvas.clientWidth || width));
+      const ch = Math.max(16, Math.round(canvas.clientHeight || height));
+      if (canvas.width !== cw || canvas.height !== ch) {
+        canvas.width = cw;
+        canvas.height = ch;
+      }
+      ctx.clearRect(0, 0, cw, ch);
+      drawContourEffect(ctx, cw, ch, settings, (now - startedAt) / 1000);
+      rafId = requestAnimationFrame(render);
+    };
+    rafId = requestAnimationFrame(render);
+    return () => cancelAnimationFrame(rafId);
+  }, [width, height, settings]);
+
+  if (settings.mode === 'none' || settings.intensity <= 0) return null;
+  return (
+    <canvas
+      ref={canvasRef}
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 h-full w-full"
+    />
+  );
+}
+
 export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
-  const ownedUrlsRef = useRef<string[]>([]);
+  const initialSession = savedWorkshopSession;
+  const ownedUrlsRef = useRef<string[]>(initialSession?.ownedUrls ?? []);
 
-  const [media, setMedia] = useState<LoadedMedia | null>(null);
-  const [playerTime, setPlayerTime] = useState(0);
+  const [media, setMedia] = useState<LoadedMedia | null>(initialSession?.media ?? null);
+  const [playerTime, setPlayerTime] = useState(initialSession?.playerTime ?? 0);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [isLoadingMedia, setIsLoadingMedia] = useState(false);
   const [engineNote, setEngineNote] = useState(
@@ -119,35 +197,67 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
   );
 
   // Slicing configuration
-  const [sliceMode, setSliceMode] = useState<SliceMode>('artwork');
-  const [workshopRows, setWorkshopRows] = useState<WorkshopRows>(1);
-  const [outputHeight, setOutputHeight] = useState<number>(600);
-  const [cropMode, setCropMode] = useState<'fit-showcase' | 'steam-1920'>('fit-showcase');
-  const [startSec, setStartSec] = useState(0);
-  const [endSec, setEndSec] = useState(3);
-  const [fps, setFps] = useState<number>(15);
-  const [maxColors, setMaxColors] = useState<number>(200);
-  const [filters, setFilters] = useState<ColorFilters>(DEFAULT_FILTERS);
+  const [sliceMode, setSliceMode] = useState<SliceMode>(initialSession?.sliceMode ?? 'artwork');
+  const [workshopRows, setWorkshopRows] = useState<WorkshopRows>(initialSession?.workshopRows ?? 1);
+  const [outputHeight, setOutputHeight] = useState<number>(initialSession?.outputHeight ?? 600);
+  const [cropMode, setCropMode] = useState<'fit-showcase' | 'steam-1920'>(
+    initialSession?.cropMode ?? 'fit-showcase'
+  );
+  const [startSec, setStartSec] = useState(initialSession?.startSec ?? 0);
+  const [endSec, setEndSec] = useState(initialSession?.endSec ?? 3);
+  const [fps, setFps] = useState<number>(initialSession?.fps ?? 15);
+  const [maxColors, setMaxColors] = useState<number>(initialSession?.maxColors ?? 200);
+  const [filters, setFilters] = useState<ColorFilters>(initialSession?.filters ?? DEFAULT_FILTERS);
+  const [contourEffect, setContourEffect] = useState<ContourEffectSettings>(
+    initialSession?.contourEffect ?? DEFAULT_CONTOUR_SETTINGS
+  );
 
   // Processing & output state
   const [isSlicing, setIsSlicing] = useState(false);
   const [progress, setProgress] = useState({ percent: 0, label: '' });
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [results, setResults] = useState<SlicedSlotResult[]>([]);
-  const [zipBlob, setZipBlob] = useState<Blob | null>(null);
+  const [results, setResults] = useState<SlicedSlotResult[]>(initialSession?.results ?? []);
+  const [zipBlob, setZipBlob] = useState<Blob | null>(initialSession?.zipBlob ?? null);
 
   const trackUrl = (url: string) => {
     ownedUrlsRef.current.push(url);
   };
 
+  // Persist current session in memory across navigation (do NOT revoke blob URLs on unmount)
   useEffect(() => {
-    return () => {
-      for (const u of ownedUrlsRef.current) {
-        URL.revokeObjectURL(u);
-      }
-      ownedUrlsRef.current = [];
+    savedWorkshopSession = {
+      media,
+      playerTime,
+      sliceMode,
+      workshopRows,
+      outputHeight,
+      cropMode,
+      startSec,
+      endSec,
+      fps,
+      maxColors,
+      filters,
+      contourEffect,
+      results,
+      zipBlob,
+      ownedUrls: ownedUrlsRef.current,
     };
-  }, []);
+  }, [
+    media,
+    playerTime,
+    sliceMode,
+    workshopRows,
+    outputHeight,
+    cropMode,
+    startSec,
+    endSec,
+    fps,
+    maxColors,
+    filters,
+    contourEffect,
+    results,
+    zipBlob,
+  ]);
 
   // Probe FFmpeg single-thread status silently on mount
   useEffect(() => {
@@ -197,6 +307,7 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
   const clearResults = () => {
     for (const r of results) {
       URL.revokeObjectURL(r.url);
+      ownedUrlsRef.current = ownedUrlsRef.current.filter((u) => u !== r.url);
     }
     setResults([]);
     setZipBlob(null);
@@ -205,6 +316,10 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
   const handleLoadFile = async (file: File) => {
     setErrorMsg(null);
     clearResults();
+    if (media?.url) {
+      URL.revokeObjectURL(media.url);
+      ownedUrlsRef.current = ownedUrlsRef.current.filter((u) => u !== media.url);
+    }
     setIsLoadingMedia(true);
 
     try {
@@ -422,6 +537,9 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
           const sx = cropMode === 'steam-1920' ? slot.x : slot.x - bounds.x;
           const sy = cropMode === 'steam-1920' ? slot.y : slot.y - bounds.y;
           sCtx.drawImage(master, sx, sy, slot.width, slot.height, 0, 0, slot.width, slot.height);
+          if (contourEffect.mode !== 'none' && contourEffect.intensity > 0) {
+            drawContourEffect(sCtx, sc.width, sc.height, contourEffect, 0);
+          }
 
           const blob = await new Promise<Blob>((resolve, reject) => {
             sc.toBlob((b) => (b ? resolve(b) : reject(new Error('Ошибка создания PNG.'))), 'image/png');
@@ -441,24 +559,31 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
           });
         }
 
-        const readme = [
-          'ShowCaseLab — Нарезка изображения без фона',
-          `Режим: ${sliceMode}`,
-          '',
-          'Файлы в архиве:',
-          ...sliced.map((s, idx) => `${idx + 1}. ${s.filename} (${s.width}x${s.height} px)`),
-        ].join('\r\n');
+        const zipFilename = `showcaselab-slice-${sliceMode}.zip`;
+        const readme = buildSteamUploadReadme({
+          zipFilename,
+          mode: sliceMode as ShowcaseMode,
+          workshopRows,
+          isGif: false,
+          slots,
+          files: sliced.map((s) => ({
+            name: s.filename,
+            sizeBytes: s.sizeBytes,
+            overLimit: s.sizeBytes >= STEAM_GIF_LIMIT_BYTES,
+          })),
+        });
         zip.file('README.txt', readme);
 
         setProgress({ percent: 90, label: 'Упаковка ZIP...' });
         const archive = await zip.generateAsync({ type: 'blob' });
         setResults(sliced);
         setZipBlob(archive);
-        saveAs(archive, `showcaselab-slice-${sliceMode}.zip`);
+        saveAs(archive, zipFilename);
         setProgress({ percent: 100, label: 'Готово' });
         return;
       }
 
+      const zipFilename = `showcaselab-gif-${sliceMode}.zip`;
       const { slots: sliced, zipBlob: archive } = await sliceMediaToGifZip({
         sourceType: media.type === 'video' ? 'video' : 'gif',
         videoUrl: media.type === 'video' ? media.url : undefined,
@@ -472,12 +597,26 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
         fps,
         filters,
         maxColors,
+        contourEffect,
+        buildReadme: (files) =>
+          buildSteamUploadReadme({
+            zipFilename,
+            mode: sliceMode as ShowcaseMode,
+            workshopRows,
+            isGif: true,
+            slots,
+            files: files.map((s) => ({
+              name: s.filename,
+              sizeBytes: s.sizeBytes,
+              overLimit: s.sizeBytes >= STEAM_GIF_LIMIT_BYTES,
+            })),
+          }),
         onProgress: (percent, label) => setProgress({ percent, label }),
       });
 
       setResults(sliced);
       setZipBlob(archive);
-      saveAs(archive, `showcaselab-gif-${sliceMode}.zip`);
+      saveAs(archive, zipFilename);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Ошибка при нарезке медиа.'
@@ -497,9 +636,61 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
     onNavigate('gif-compressor');
   };
 
+  const handleSendSlotToBuilder = (slot: SlicedSlotResult) => {
+    const isAnimatedGif =
+      /\.gif$/i.test(slot.filename) || /image\/gif/i.test(slot.blob.type);
+    const slotIdx = slots.findIndex((s) => s.id === slot.id);
+    setBuilderImageHandoff({
+      name: slot.filename,
+      blob: slot.blob,
+      width: slot.width,
+      height: slot.height,
+      isAnimatedGif,
+      sourceSliceFormat: {
+        mode: sliceMode as Exclude<ShowcaseMode, 'avatar'>,
+        workshopRows,
+        showcaseHeight: outputHeight,
+        slotIndex: slotIdx >= 0 ? slotIdx : undefined,
+        slotId: slot.id,
+        slotCount: results.length,
+      },
+    });
+    onNavigate('builder');
+  };
+
+  const handleSendAllSlotsToBuilder = () => {
+    if (results.length === 0) return;
+    setBuilderShowcaseBatchHandoff({
+      mode: sliceMode as Exclude<ShowcaseMode, 'avatar'>,
+      workshopRows,
+      showcaseHeight: outputHeight,
+      slots: results.map((r, idx) => {
+        const matchedIdx = slots.findIndex((s) => s.id === r.id);
+        const matched = matchedIdx >= 0 ? slots[matchedIdx] : undefined;
+        return {
+          name: r.filename,
+          blob: r.blob,
+          width: r.width,
+          height: r.height,
+          isAnimatedGif: /\.gif$/i.test(r.filename) || /image\/gif/i.test(r.blob.type),
+          slotX: matched?.x ?? 492,
+          slotY: matched?.y ?? 262,
+          slotIndex: matchedIdx >= 0 ? matchedIdx : idx,
+          slotId: matched?.id ?? r.id,
+        };
+      }),
+    });
+    onNavigate('builder');
+  };
+
   const handleClearMedia = () => {
     clearResults();
     clearVideoHandoff();
+    for (const u of ownedUrlsRef.current) {
+      URL.revokeObjectURL(u);
+    }
+    ownedUrlsRef.current = [];
+    savedWorkshopSession = null;
     setMedia(null);
     setErrorMsg(null);
   };
@@ -699,9 +890,14 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
                           width: `${widthPct}%`,
                           height: `${heightPct}%`,
                         }}
-                        className="absolute border border-dashed border-[#66c0f4]/80 bg-[#66c0f4]/5 flex items-start justify-start p-1"
+                        className="absolute border border-dashed border-[#66c0f4]/80 bg-[#66c0f4]/5 flex items-start justify-start p-1 overflow-hidden"
                       >
-                        <span className="rounded bg-[#0b0e14]/80 px-1 py-0.5 font-mono text-[9px] text-[#66c0f4]">
+                        <SlotContourOverlay
+                          width={slot.width}
+                          height={slot.height}
+                          settings={contourEffect}
+                        />
+                        <span className="relative z-10 rounded bg-[#0b0e14]/80 px-1 py-0.5 font-mono text-[9px] text-[#66c0f4]">
                           {slot.label}
                         </span>
                       </div>
@@ -1245,6 +1441,178 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
               ))}
             </div>
 
+            {/* Animated contour / outline effects (NO frames) */}
+            <div className="space-y-3 border-t border-white/[0.06] pt-4">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-white">
+                  <Sparkles className="h-3.5 w-3.5 text-[#66c0f4]" />
+                  Обводка и анимация контура
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setContourEffect(DEFAULT_CONTOUR_SETTINGS)}
+                  className="inline-flex items-center gap-1 text-[11px] text-[#9aa5b4] hover:text-white cursor-pointer"
+                >
+                  <RotateCcw className="h-3 w-3 stroke-[2.2]" /> Сбросить
+                </button>
+              </div>
+              <p className="text-[11px] leading-snug text-[#6f7b8a]">
+                Только анимированная обводка по краю слота (без рамок). Чтобы вписать нарезку в фон и добавить рамку — перенесите её в Конструктор.
+              </p>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                {CONTOUR_EFFECT_OPTIONS.map((opt) => {
+                  const active = contourEffect.mode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      title={opt.desc}
+                      onClick={() =>
+                        setContourEffect((prev) => ({ ...prev, mode: opt.id }))
+                      }
+                      className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'border-[#66c0f4]/60 bg-[#66c0f4]/15 text-[#9bd6f8]'
+                          : 'border-white/[0.08] bg-[#0b0e14] text-[#9aa5b4] hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {contourEffect.mode !== 'none' && (
+                <div className="space-y-3 rounded-lg border border-white/[0.08] bg-[#0b0e14]/70 p-3">
+                  <div className="space-y-1.5">
+                    <span className="block text-[11px] text-[#9aa5b4]">Основной цвет</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {CONTOUR_SWATCHES.map((hex) => (
+                        <button
+                          key={hex}
+                          type="button"
+                          onClick={() =>
+                            setContourEffect((prev) => ({ ...prev, color: hex }))
+                          }
+                          aria-label={`Цвет обводки ${hex}`}
+                          className={`h-5 w-5 rounded-full cursor-pointer ${
+                            contourEffect.color === hex
+                              ? 'ring-2 ring-white ring-offset-1 ring-offset-[#0b0e14]'
+                              : 'border border-white/20'
+                          }`}
+                          style={{ backgroundColor: hex }}
+                        />
+                      ))}
+                      <input
+                        type="color"
+                        value={contourEffect.color}
+                        onChange={(e) =>
+                          setContourEffect((prev) => ({ ...prev, color: e.target.value }))
+                        }
+                        className="h-5 w-6 rounded border border-white/20 bg-transparent cursor-pointer"
+                        title="Свой цвет обводки"
+                      />
+                    </div>
+                  </div>
+
+                  {(contourEffect.mode === 'neon-wave' ||
+                    contourEffect.mode === 'chrome-edge' ||
+                    contourEffect.mode === 'soft-glow') && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-[#9aa5b4]">Второй цвет</span>
+                      <div className="flex items-center gap-1.5">
+                        {['#a78bfa', '#ec4899', '#38bdf8', '#22c55e', '#ffffff'].map((hex) => (
+                          <button
+                            key={hex}
+                            type="button"
+                            onClick={() =>
+                              setContourEffect((prev) => ({ ...prev, secondaryColor: hex }))
+                            }
+                            aria-label={`Второй цвет ${hex}`}
+                            className={`h-4 w-4 rounded-full cursor-pointer ${
+                              contourEffect.secondaryColor === hex
+                                ? 'ring-2 ring-white ring-offset-1 ring-offset-[#0b0e14]'
+                                : 'border border-white/20'
+                            }`}
+                            style={{ backgroundColor: hex }}
+                          />
+                        ))}
+                        <input
+                          type="color"
+                          value={contourEffect.secondaryColor}
+                          onChange={(e) =>
+                            setContourEffect((prev) => ({
+                              ...prev,
+                              secondaryColor: e.target.value,
+                            }))
+                          }
+                          className="h-4 w-5 rounded border border-white/20 bg-transparent cursor-pointer"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px] text-[#9aa5b4]">
+                      <span>Толщина линии</span>
+                      <span className="font-mono text-white">{contourEffect.width} px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={14}
+                      step={1}
+                      value={contourEffect.width}
+                      onChange={(e) =>
+                        setContourEffect((prev) => ({ ...prev, width: Number(e.target.value) }))
+                      }
+                      className="w-full accent-[#66c0f4]"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px] text-[#9aa5b4]">
+                      <span>Яркость свечения</span>
+                      <span className="font-mono text-white">{contourEffect.intensity}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={10}
+                      max={100}
+                      step={5}
+                      value={contourEffect.intensity}
+                      onChange={(e) =>
+                        setContourEffect((prev) => ({
+                          ...prev,
+                          intensity: Number(e.target.value),
+                        }))
+                      }
+                      className="w-full accent-[#66c0f4]"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px] text-[#9aa5b4]">
+                      <span>Скорость анимации</span>
+                      <span className="font-mono text-white">{contourEffect.speed.toFixed(1)}×</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.3}
+                      max={2.5}
+                      step={0.1}
+                      value={contourEffect.speed}
+                      onChange={(e) =>
+                        setContourEffect((prev) => ({ ...prev, speed: Number(e.target.value) }))
+                      }
+                      className="w-full accent-[#66c0f4]"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* Action button */}
             <div className="pt-2 space-y-2">
               <button
@@ -1274,13 +1642,29 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
       {/* Results grid showing every generated GIF slot */}
       {results.length > 0 && (
         <section className="space-y-4 border-t border-white/[0.08] pt-6">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-display text-lg font-semibold text-white">
-              Готовые слоты ({results.length})
-            </h2>
-            <span className="text-xs text-[#9aa5b4]">
-              Лимит Steam на один файл: 5.00 МБ
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 className="font-display text-lg font-semibold text-white">
+                Готовые слоты ({results.length})
+              </h2>
+              <span className="text-xs text-[#9aa5b4]">
+                Лимит Steam на один файл: 5.00 МБ
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleSendAllSlotsToBuilder}
+              className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#66c0f4] px-4 py-2 text-xs sm:text-sm font-semibold text-[#0b0e14] hover:bg-[#8fd3fa] transition-colors cursor-pointer whitespace-nowrap"
+              title="Отправить все фрагменты разом в одну витрину Конструктора с точным выравниванием по слотам"
+            >
+              <span>
+                {results.length > 1
+                  ? `Перенести все в конструктор (${results.length})`
+                  : 'Перенести в конструктор'}
+              </span>
+              <ArrowRight className="h-4 w-4" />
+            </button>
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -1325,26 +1709,36 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
                       </p>
                     </div>
 
-                    <div className="flex gap-2">
+                    <div className="space-y-2">
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => saveAs(slot.blob, slot.filename)}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#1e2430] px-2.5 py-1.5 text-xs font-medium text-white hover:border-[#66c0f4]/40 cursor-pointer"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          <span>{/\.gif$/i.test(slot.filename) ? 'GIF' : 'PNG'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSendSlotToCompressor(slot)}
+                          className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
+                            withinLimit
+                              ? 'border border-white/[0.1] bg-[#1e2430] text-[#e2e8f0] hover:border-[#66c0f4]/40'
+                              : 'bg-[#66c0f4] text-[#0b0e14] font-semibold hover:bg-[#8fd3fa]'
+                          }`}
+                        >
+                          <Minimize2 className="h-3.5 w-3.5" />
+                          <span>Сжать</span>
+                        </button>
+                      </div>
                       <button
                         type="button"
-                        onClick={() => saveAs(slot.blob, slot.filename)}
-                        className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#1e2430] px-2.5 py-1.5 text-xs font-medium text-white hover:border-[#66c0f4]/40 cursor-pointer"
+                        onClick={() => handleSendSlotToBuilder(slot)}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#66c0f4]/40 bg-[#66c0f4]/10 px-3 py-1.5 text-xs font-semibold text-[#9bd6f8] hover:bg-[#66c0f4]/20 hover:text-white transition-colors cursor-pointer"
                       >
-                        <Download className="h-3.5 w-3.5" />
-                        <span>GIF</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleSendSlotToCompressor(slot)}
-                        className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
-                          withinLimit
-                            ? 'border border-white/[0.1] bg-[#1e2430] text-[#e2e8f0] hover:border-[#66c0f4]/40'
-                            : 'bg-[#66c0f4] text-[#0b0e14] font-semibold hover:bg-[#8fd3fa]'
-                        }`}
-                      >
-                        <Minimize2 className="h-3.5 w-3.5" />
-                        <span>Сжать</span>
+                        <span>В конструктор</span>
+                        <ArrowRight className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   </div>

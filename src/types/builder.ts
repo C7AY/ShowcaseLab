@@ -13,7 +13,24 @@ import type {
   LayerGroupFlagsMap,
   MainLayerGroupId,
 } from './studio';
-import type { SteamAvatarChoice } from '../utils/steamAvatarSearch';
+import type {
+  SteamAvatarChoice,
+  SteamAvatarFrameChoice,
+} from '../utils/steamAvatarSearch';
+import type { ContourEffectSettings } from '../utils/contourEffects';
+
+export interface SteamProfileBadge {
+  name: string;
+  iconUrl: string;
+  xp?: string;
+}
+
+export interface SteamProfileMeta {
+  personaName?: string;
+  level?: number | null;
+  summary?: string | null;
+  badge?: SteamProfileBadge | null;
+}
 
 export type ShowcaseMode =
   | 'featured'
@@ -24,6 +41,15 @@ export type ShowcaseMode =
   | 'avatar';
 
 export type WorkshopRows = 1 | 2 | 3;
+
+export interface SliceFormatMeta {
+  mode: Exclude<ShowcaseMode, 'avatar'>;
+  workshopRows: WorkshopRows;
+  showcaseHeight: number;
+  slotIndex?: number;
+  slotId?: string;
+  slotCount?: number;
+}
 
 export interface SlotRect {
   id: string;
@@ -80,8 +106,21 @@ export interface ImageLayer extends BaseLayer {
   charEffectStrength?: number; // 0 - 100
   fitToBg?: boolean;
   brightness?: number; // 0.2 - 2.0 (default 1.0)
+  contrast?: number; // 0.5 - 2.0 (default 1.0)
   hue?: number; // -180 - 180 (default 0)
   saturation?: number; // 0.0 - 2.0 (default 1.0)
+  // Animated perimeter contour effect (shared with Media Slicer)
+  contourEffect?: ContourEffectSettings;
+  // Non-destructive crop (0..1 normalized)
+  cropX?: number;
+  cropY?: number;
+  cropW?: number;
+  cropH?: number;
+  // Animated GIF layer metadata
+  mimeType?: string;
+  isAnimatedGif?: boolean;
+  // Source format metadata when transferred from Media Slicer
+  sourceSliceFormat?: SliceFormatMeta;
 }
 
 export interface TextLayer extends BaseLayer {
@@ -117,7 +156,9 @@ export interface SecondaryShowcaseConfig {
   title: string;
 }
 
-export type BuilderZoneId = 'primary' | 'secondary' | 'avatar';
+export type BuilderZoneId = string;
+
+export type ShowcaseFamily = 'featured' | 'artwork' | 'workshop';
 
 export interface ZoneSceneState {
   layers: CanvasLayer[];
@@ -127,6 +168,17 @@ export interface ZoneSceneState {
   frameSettings: FrameSettings;
   effectSettings: EffectSettings;
   glitchSettings: GlitchSettings;
+}
+
+export interface ShowcaseInstance {
+  id: string;
+  mode: Exclude<ShowcaseMode, 'avatar'>;
+  title: string;
+  height: number;
+  /** Vertical gap (px on 1920px grid) from the bottom of the previous showcase */
+  gapY: number;
+  workshopRows: WorkshopRows;
+  scene: ZoneSceneState;
 }
 
 export interface BuilderDraft {
@@ -147,11 +199,15 @@ export interface BuilderDraft {
   frameSettings?: FrameSettings;
   effectSettings?: EffectSettings;
   glitchSettings?: GlitchSettings;
-  // Independent per-zone scenes sharing the same 1920px Steam background
+  // Up to 6 independent, reorderable showcases (2 featured, 2 artwork, 2 workshop)
+  showcases?: ShowcaseInstance[];
+  // Legacy independent per-zone fields kept for backward compatibility with saved drafts
   secondaryScene?: ZoneSceneState;
   avatarEnabled?: boolean;
   avatarScene?: ZoneSceneState;
   steamAvatar?: SteamAvatarChoice | null;
+  steamAvatarFrame?: SteamAvatarFrameChoice | null;
+  steamProfileMeta?: SteamProfileMeta | null;
 }
 
 export const EDITOR_FONTS = [

@@ -3,11 +3,26 @@ import type {
   BuilderDraft,
   CanvasLayer,
   ImageLayer,
+  ShowcaseInstance,
   TextLayer,
   ZoneSceneState,
 } from '../types/builder';
 
 const DRAFT_KEY = 'steamcraft-builder-draft-v1';
+const WORKSPACE_INDEX_KEY = 'steamcraft-builder-workspace-v2';
+const TAB_KEY_PREFIX = 'steamcraft-builder-tab-v2:';
+export const MAX_WORKSPACE_TABS = 8;
+
+export interface BuilderPresetTabMeta {
+  id: string;
+  name: string;
+  updatedAt: number;
+}
+
+export interface BuilderWorkspaceIndex {
+  activeTabId: string;
+  tabs: BuilderPresetTabMeta[];
+}
 
 // In-memory snapshot & write lock guarantee zero race condition when switching from Builder -> Preview
 let latestDraftSnapshot: BuilderDraft | null = null;
@@ -19,13 +34,18 @@ interface SerializedZoneScene extends Omit<ZoneSceneState, 'layers'> {
   layers: SerializedLayer[];
 }
 
+interface SerializedShowcaseInstance extends Omit<ShowcaseInstance, 'scene'> {
+  scene: SerializedZoneScene;
+}
+
 interface SerializedDraft
   extends Omit<
     BuilderDraft,
-    'background' | 'layers' | 'secondaryScene' | 'avatarScene'
+    'background' | 'layers' | 'secondaryScene' | 'avatarScene' | 'showcases'
   > {
   background: Omit<BuilderDraft['background'], 'url'> & { url?: string };
   layers: SerializedLayer[];
+  showcases?: SerializedShowcaseInstance[];
   secondaryScene?: SerializedZoneScene;
   avatarScene?: SerializedZoneScene;
   updatedAt: number;
@@ -84,24 +104,7 @@ function deserializeZoneScene(
   };
 }
 
-/**
- * Updates the in-memory snapshot immediately without waiting for IndexedDB.
- */
-export function setBuilderDraftSnapshot(draft: BuilderDraft | null): void {
-  latestDraftSnapshot = draft;
-}
-
-export function getBuilderDraftSnapshot(): BuilderDraft | null {
-  return latestDraftSnapshot;
-}
-
-/**
- * Saves draft locally in IndexedDB (Zero-Upload).
- * Large local image/video blobs are stored directly in browser IndexedDB without artificial caps.
- */
-export async function saveBuilderDraft(draft: BuilderDraft): Promise<void> {
-  latestDraftSnapshot = draft;
-
+function serializeDraftPayload(draft: BuilderDraft): SerializedDraft {
   const serializedBg = {
     sourceType: draft.background.sourceType,
     dbId: draft.background.dbId,
@@ -114,7 +117,7 @@ export async function saveBuilderDraft(draft: BuilderDraft): Promise<void> {
     naturalHeight: draft.background.naturalHeight,
   };
 
-  const payload: SerializedDraft = {
+  return {
     mode: draft.mode,
     workshopRows: draft.workshopRows,
     showcaseHeight: draft.showcaseHeight,
@@ -131,31 +134,24 @@ export async function saveBuilderDraft(draft: BuilderDraft): Promise<void> {
     frameSettings: draft.frameSettings,
     effectSettings: draft.effectSettings,
     glitchSettings: draft.glitchSettings,
+    showcases: draft.showcases?.map((sc) => ({
+      ...sc,
+      scene: serializeZoneScene(sc.scene)!,
+    })),
     secondaryScene: serializeZoneScene(draft.secondaryScene),
     avatarEnabled: draft.avatarEnabled,
     avatarScene: serializeZoneScene(draft.avatarScene),
     steamAvatar: draft.steamAvatar ?? null,
+    steamAvatarFrame: draft.steamAvatarFrame ?? null,
+    steamProfileMeta: draft.steamProfileMeta ?? null,
     updatedAt: Date.now(),
   };
-
-  const writeOp = set(DRAFT_KEY, payload);
-  pendingSavePromise = writeOp.catch(() => {});
-  await writeOp;
 }
 
-/**
- * Loads draft from IndexedDB and restores in-memory object URLs for local blobs.
- */
-export async function loadBuilderDraft(): Promise<{
-  draft: BuilderDraft | null;
+function deserializeDraftPayload(saved: SerializedDraft): {
+  draft: BuilderDraft;
   createdObjectUrls: string[];
-}> {
-  if (pendingSavePromise) {
-    await pendingSavePromise;
-  }
-  const saved = await get<SerializedDraft>(DRAFT_KEY);
-  if (!saved) return { draft: null, createdObjectUrls: [] };
-
+} {
   const createdObjectUrls: string[] = [];
 
   let bgUrl = saved.background.url ?? '';
@@ -184,16 +180,148 @@ export async function loadBuilderDraft(): Promise<{
     frameSettings: saved.frameSettings,
     effectSettings: saved.effectSettings,
     glitchSettings: saved.glitchSettings,
+    showcases: saved.showcases?.map((sc) => ({
+      ...sc,
+      scene: deserializeZoneScene(sc.scene, createdObjectUrls)!,
+    })),
     secondaryScene: deserializeZoneScene(saved.secondaryScene, createdObjectUrls),
     avatarEnabled: saved.avatarEnabled,
     avatarScene: deserializeZoneScene(saved.avatarScene, createdObjectUrls),
     steamAvatar: saved.steamAvatar ?? null,
+    steamAvatarFrame: saved.steamAvatarFrame ?? null,
+    steamProfileMeta: saved.steamProfileMeta ?? null,
   };
 
+  return { draft: restored, createdObjectUrls };
+}
+
+export function createDefaultTabMeta(name = 'Макет 1'): BuilderPresetTabMeta {
   return {
-    draft: restored,
-    createdObjectUrls,
+    id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    name,
+    updatedAt: Date.now(),
   };
+}
+
+/**
+ * Updates the in-memory snapshot immediately without waiting for IndexedDB.
+ */
+export function setBuilderDraftSnapshot(draft: BuilderDraft | null): void {
+  latestDraftSnapshot = draft;
+}
+
+export function getBuilderDraftSnapshot(): BuilderDraft | null {
+  return latestDraftSnapshot;
+}
+
+export async function saveBuilderWorkspaceIndex(
+  index: BuilderWorkspaceIndex
+): Promise<void> {
+  await set(WORKSPACE_INDEX_KEY, {
+    activeTabId: index.activeTabId,
+    tabs: index.tabs.slice(0, MAX_WORKSPACE_TABS),
+  });
+}
+
+export async function saveBuilderTabDraft(
+  tabId: string,
+  draft: BuilderDraft
+): Promise<void> {
+  latestDraftSnapshot = draft;
+  const payload = serializeDraftPayload(draft);
+  const writeOp = Promise.all([
+    set(`${TAB_KEY_PREFIX}${tabId}`, payload),
+    set(DRAFT_KEY, payload),
+  ]).then(() => undefined);
+  pendingSavePromise = writeOp.catch(() => {});
+  await writeOp;
+}
+
+export async function loadBuilderTabDraft(tabId: string): Promise<{
+  draft: BuilderDraft | null;
+  createdObjectUrls: string[];
+}> {
+  if (pendingSavePromise) {
+    await pendingSavePromise;
+  }
+  const saved = await get<SerializedDraft>(`${TAB_KEY_PREFIX}${tabId}`);
+  if (!saved) return { draft: null, createdObjectUrls: [] };
+  return deserializeDraftPayload(saved);
+}
+
+export async function deleteBuilderTabDraft(tabId: string): Promise<void> {
+  await del(`${TAB_KEY_PREFIX}${tabId}`);
+}
+
+/**
+ * Loads the multi-tab workspace index and active tab draft from IndexedDB.
+ * Automatically migrates any legacy single draft into Tab 1.
+ */
+export async function loadBuilderWorkspace(): Promise<{
+  index: BuilderWorkspaceIndex;
+  activeDraft: BuilderDraft | null;
+  createdObjectUrls: string[];
+}> {
+  if (pendingSavePromise) {
+    await pendingSavePromise;
+  }
+  const savedIndex = await get<BuilderWorkspaceIndex>(WORKSPACE_INDEX_KEY);
+  if (savedIndex && Array.isArray(savedIndex.tabs) && savedIndex.tabs.length > 0) {
+    const trimmedTabs = savedIndex.tabs.slice(0, MAX_WORKSPACE_TABS);
+    const activeTabId = trimmedTabs.some((t) => t.id === savedIndex.activeTabId)
+      ? savedIndex.activeTabId
+      : trimmedTabs[0].id;
+    const { draft, createdObjectUrls } = await loadBuilderTabDraft(activeTabId);
+    return {
+      index: { activeTabId, tabs: trimmedTabs },
+      activeDraft: draft,
+      createdObjectUrls,
+    };
+  }
+
+  // Migrate legacy single draft into the first workspace tab
+  const firstTab = createDefaultTabMeta('Макет 1');
+  const legacy = await get<SerializedDraft>(DRAFT_KEY);
+  const index: BuilderWorkspaceIndex = {
+    activeTabId: firstTab.id,
+    tabs: [firstTab],
+  };
+  await saveBuilderWorkspaceIndex(index);
+
+  if (legacy) {
+    await set(`${TAB_KEY_PREFIX}${firstTab.id}`, legacy);
+    const { draft, createdObjectUrls } = deserializeDraftPayload(legacy);
+    return { index, activeDraft: draft, createdObjectUrls };
+  }
+
+  return { index, activeDraft: null, createdObjectUrls: [] };
+}
+
+/**
+ * Saves draft locally in IndexedDB (Zero-Upload).
+ * Large local image/video blobs are stored directly in browser IndexedDB without artificial caps.
+ */
+export async function saveBuilderDraft(draft: BuilderDraft): Promise<void> {
+  latestDraftSnapshot = draft;
+  const payload = serializeDraftPayload(draft);
+  const writeOp = set(DRAFT_KEY, payload);
+  pendingSavePromise = writeOp.catch(() => {});
+  await writeOp;
+}
+
+/**
+ * Loads draft from IndexedDB and restores in-memory object URLs for local blobs.
+ */
+export async function loadBuilderDraft(): Promise<{
+  draft: BuilderDraft | null;
+  createdObjectUrls: string[];
+}> {
+  if (pendingSavePromise) {
+    await pendingSavePromise;
+  }
+  const saved = await get<SerializedDraft>(DRAFT_KEY);
+  if (!saved) return { draft: null, createdObjectUrls: [] };
+  return deserializeDraftPayload(saved);
 }
 
 export async function clearBuilderDraft(): Promise<void> {

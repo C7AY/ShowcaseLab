@@ -46,6 +46,12 @@ import {
   getCharAnimTransform,
   measureStyledText,
 } from '../../utils/studioEffects';
+import {
+  getGifFrameAtTime,
+  isLikelyGifUrl,
+  loadAnimatedGif,
+  type CachedAnimatedGif,
+} from '../../utils/animatedGifCache';
 
 export type CanvasViewMode = 'full' | 'focus';
 
@@ -84,6 +90,8 @@ interface BuilderCanvasProps {
   frameOpacity: number;
   showMaskOverlay: boolean;
   showSteamProfileOverlay?: boolean;
+  steamProfileName?: string;
+  steamProfileLevel?: number | null;
   viewMode: CanvasViewMode;
   showcaseHeight: number;
   allowVerticalResize?: boolean;
@@ -239,8 +247,32 @@ function CanvasImageNode({
   onImageLoaded: (id: string, img: HTMLImageElement | null) => void;
 }) {
   const img = useLoadedImage(layer.src, true);
+  const [gifData, setGifData] = useState<CachedAnimatedGif | null>(null);
+  const gifFrameRef = useRef<HTMLCanvasElement | null>(null);
   const ref = useRef<Konva.Image | null>(null);
   const fxCanvas = useMemo(() => document.createElement('canvas'), []);
+
+  useEffect(() => {
+    let active = true;
+    if (
+      layer.isAnimatedGif ||
+      layer.localBlob ||
+      isLikelyGifUrl(layer.src, layer.mimeType, layer.name)
+    ) {
+      void loadAnimatedGif(layer.src, {
+        blob: layer.localBlob,
+        mimeType: layer.mimeType,
+        name: layer.name,
+      }).then((decoded) => {
+        if (active) setGifData(decoded);
+      });
+    } else {
+      setGifData(null);
+    }
+    return () => {
+      active = false;
+    };
+  }, [layer.src, layer.isAnimatedGif, layer.localBlob, layer.mimeType, layer.name]);
 
   useEffect(() => {
     registerNode(layer.id, ref.current);
@@ -252,40 +284,91 @@ function CanvasImageNode({
     return () => onImageLoaded(layer.id, null);
   }, [layer.id, img, onImageLoaded]);
 
+  const hasContour =
+    Boolean(layer.contourEffect) &&
+    layer.contourEffect!.mode !== 'none' &&
+    layer.contourEffect!.intensity > 0;
+  const hasAnimatedContour =
+    hasContour && layer.contourEffect!.mode !== 'outline';
+
   const hasEffectOrColor =
     (layer.charEffect && layer.charEffect !== 'none') ||
     Boolean(layer.fitToBg) ||
     Math.abs((layer.brightness ?? 1) - 1) > 0.01 ||
+    Math.abs((layer.contrast ?? 1) - 1) > 0.01 ||
     Math.abs(layer.hue ?? 0) > 0.5 ||
-    Math.abs((layer.saturation ?? 1) - 1) > 0.01;
+    Math.abs((layer.saturation ?? 1) - 1) > 0.01 ||
+    hasContour;
+
+  const hasCrop =
+    (layer.cropX ?? 0) > 0.001 ||
+    (layer.cropY ?? 0) > 0.001 ||
+    (layer.cropW ?? 1) < 0.999 ||
+    (layer.cropH ?? 1) < 0.999;
 
   const pad = hasEffectOrColor ? 56 : 0;
+  const useFxBacking = hasEffectOrColor || Boolean(gifData);
 
-  // Render character effects + color correction at 2x supersampling for crisp edges
+  // Render character effects + color correction + animated contour at up to 2x supersampling
   useEffect(() => {
-    if (!img || !hasEffectOrColor) return;
-    const baseW = Math.max(1, Math.round(layer.width + pad * 2));
-    const baseH = Math.max(1, Math.round(layer.height + pad * 2));
-    const ss = Math.max(1, Math.min(2, Math.floor(2048 / Math.max(1, baseW, baseH))));
-    const cw = baseW * ss;
-    const ch = baseH * ss;
-    fxCanvas.width = cw;
-    fxCanvas.height = ch;
-    const ctx = fxCanvas.getContext('2d');
-    if (!ctx) return;
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.clearRect(0, 0, cw, ch);
-    ctx.save();
-    ctx.scale(ss, ss);
-    ctx.translate(baseW / 2, baseH / 2);
-    drawCharacterImageOnCanvas(ctx, img, layer, layer.width, layer.height);
-    ctx.restore();
-    ref.current?.getLayer()?.batchDraw();
+    if (!img || !useFxBacking) return;
+    const renderFrame = (source: CanvasImageSource, timeSec: number) => {
+      const baseW = Math.max(1, Math.round(layer.width + pad * 2));
+      const baseH = Math.max(1, Math.round(layer.height + pad * 2));
+      const ss =
+        hasEffectOrColor && !hasAnimatedContour
+          ? Math.max(1, Math.min(2, Math.floor(2048 / Math.max(1, baseW, baseH))))
+          : 1;
+      const cw = baseW * ss;
+      const ch = baseH * ss;
+      if (fxCanvas.width !== cw || fxCanvas.height !== ch) {
+        fxCanvas.width = cw;
+        fxCanvas.height = ch;
+      }
+      const ctx = fxCanvas.getContext('2d');
+      if (!ctx) return;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.clearRect(0, 0, cw, ch);
+      ctx.save();
+      ctx.scale(ss, ss);
+      ctx.translate(baseW / 2, baseH / 2);
+      drawCharacterImageOnCanvas(ctx, source, layer, layer.width, layer.height, timeSec);
+      ctx.restore();
+      ref.current?.getLayer()?.batchDraw();
+    };
+
+    if (!gifData && !hasAnimatedContour) {
+      renderFrame(img, 0);
+      return;
+    }
+
+    let raf = 0;
+    const startMs = performance.now();
+    let lastFrame: HTMLCanvasElement | null = null;
+    const tick = (now: number) => {
+      raf = requestAnimationFrame(tick);
+      const tSec = (now - startMs) / 1000;
+      if (gifData) {
+        const frame = getGifFrameAtTime(gifData, tSec);
+        if (frame !== lastFrame || hasAnimatedContour) {
+          lastFrame = frame;
+          gifFrameRef.current = frame;
+          renderFrame(frame, tSec);
+        }
+      } else {
+        renderFrame(img, tSec);
+      }
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
   }, [
     img,
+    gifData,
     fxCanvas,
+    useFxBacking,
     hasEffectOrColor,
+    hasAnimatedContour,
     layer.width,
     layer.height,
     pad,
@@ -294,8 +377,14 @@ function CanvasImageNode({
     layer.charEffectStrength,
     layer.fitToBg,
     layer.brightness,
+    layer.contrast,
     layer.hue,
     layer.saturation,
+    layer.contourEffect,
+    layer.cropX,
+    layer.cropY,
+    layer.cropW,
+    layer.cropH,
   ]);
 
   if (!layer.visible || !img) return null;
@@ -306,10 +395,21 @@ function CanvasImageNode({
   const drawW = layer.width + pad * 2;
   const drawH = layer.height + pad * 2;
 
+  const natW = img.naturalWidth || layer.naturalWidth || layer.width;
+  const natH = img.naturalHeight || layer.naturalHeight || layer.height;
+  const cropRect = hasCrop
+    ? {
+        x: Math.max(0, Math.min(0.95, layer.cropX ?? 0)) * natW,
+        y: Math.max(0, Math.min(0.95, layer.cropY ?? 0)) * natH,
+        width: Math.max(0.05, layer.cropW ?? 1) * natW,
+        height: Math.max(0.05, layer.cropH ?? 1) * natH,
+      }
+    : undefined;
+
   return (
     <Fragment>
-      {/* Non-interactive visual aura/effects backing so Transformer hugs exact image edges */}
-      {hasEffectOrColor && (
+      {/* Non-interactive visual aura/effects/animated GIF backing so Transformer hugs exact image edges */}
+      {useFxBacking && (
         <KonvaImage
           image={fxCanvas}
           x={layer.x}
@@ -329,6 +429,7 @@ function CanvasImageNode({
         ref={ref}
         id={layer.id}
         image={img}
+        crop={cropRect}
         x={layer.x}
         y={layer.y}
         width={layer.width}
@@ -338,7 +439,7 @@ function CanvasImageNode({
         scaleX={signedScaleX}
         scaleY={layer.scaleY}
         rotation={layer.rotation}
-        opacity={hasEffectOrColor ? 0.001 : dimmedForGlitch ? 0.001 : layer.opacity}
+        opacity={useFxBacking ? 0.001 : dimmedForGlitch ? 0.001 : layer.opacity}
         draggable={!isLocked}
         listening={!isLocked}
         name={isSelected ? 'selected-node' : undefined}
@@ -656,7 +757,7 @@ function InactiveZonePreview({
               if (img) {
                 ctx.rotate((im.rotation * Math.PI) / 180);
                 ctx.scale((im.flipX ? -1 : 1) * Math.abs(im.scaleX), Math.abs(im.scaleY));
-                drawCharacterImageOnCanvas(ctx, img, im, im.width, im.height);
+                drawCharacterImageOnCanvas(ctx, img, im, im.width, im.height, tSec);
               }
             } else {
               const tx = layer as TextLayer;
@@ -825,6 +926,8 @@ export function BuilderCanvas({
   frameOpacity,
   showMaskOverlay,
   showSteamProfileOverlay = false,
+  steamProfileName,
+  steamProfileLevel = null,
   viewMode,
   showcaseHeight,
   allowVerticalResize = false,
@@ -1165,7 +1268,7 @@ export function BuilderCanvas({
                 (im.flipX ? -1 : 1) * Math.abs(im.scaleX),
                 Math.abs(im.scaleY)
               );
-              drawCharacterImageOnCanvas(gCtx, img, im, im.width, im.height);
+              drawCharacterImageOnCanvas(gCtx, img, im, im.width, im.height, timeSec);
             }
           } else {
             const tx = layer as TextLayer;
@@ -1922,7 +2025,7 @@ export function BuilderCanvas({
             <KonvaText
               x={STEAM_GRID.AVATAR_X + STEAM_GRID.AVATAR_SIZE + 28}
               y={STEAM_GRID.AVATAR_Y + 26}
-              text="ShowCaseLab"
+              text={steamProfileName || 'ShowCaseLab'}
               fontSize={36}
               fontStyle="bold"
               fill="rgba(255,255,255,0.92)"
@@ -1930,7 +2033,7 @@ export function BuilderCanvas({
             <KonvaText
               x={1160}
               y={STEAM_GRID.AVATAR_Y + 28}
-              text="Level 100"
+              text={`Level ${steamProfileLevel ?? 100}`}
               fontSize={28}
               fill="rgba(255,255,255,0.88)"
             />

@@ -139,15 +139,32 @@ function parseSteamQueryUrl(raw: string): {
   return { searchTerm: trimmed };
 }
 
-async function fetchJsonWithTimeout(url: string, timeoutMs = 6000): Promise<unknown> {
+const searchResultCache = new Map<
+  string,
+  {
+    ts: number;
+    data: {
+      items: LiveSteamBackgroundResult[];
+      nextCursor?: string;
+      totalCount?: number;
+    };
+  }
+>();
+const CACHE_TTL_MS = 5 * 60 * 1000;
+let lastWorkingProxyPrefix: string | null = null;
+
+async function fetchJsonWithSignal(url: string, parentSignal?: AbortSignal, timeoutMs = 4000): Promise<unknown> {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  const onParentAbort = () => controller.abort();
+  parentSignal?.addEventListener('abort', onParentAbort, { once: true });
   try {
     const res = await fetch(url, { signal: controller.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
   } finally {
     window.clearTimeout(timer);
+    parentSignal?.removeEventListener('abort', onParentAbort);
   }
 }
 
@@ -196,60 +213,109 @@ export async function searchSteamBackgroundsLive(
     params.set('search_term', parsed.searchTerm);
   }
 
-  const targetUrl = `https://api.steampowered.com/ILoyaltyRewardsService/QueryRewardItems/v1/?${params.toString()}`;
-  const candidates = [
-    targetUrl,
-    `https://corsproxy.io/?url=${encodeURIComponent(targetUrl)}`,
-    `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`,
-  ];
-
-  let lastErr: string | undefined;
-  for (const endpoint of candidates) {
-    try {
-      const data = (await fetchJsonWithTimeout(endpoint)) as {
-        response?: {
-          definitions?: RawRewardItem[];
-          next_cursor?: string;
-          total_count?: number;
-        };
-      };
-      const defs = data?.response?.definitions;
-      if (Array.isArray(defs)) {
-        let items = defs
-          .map(mapRewardItem)
-          .filter((x): x is LiveSteamBackgroundResult => x !== null);
-
-        if (opts.filter === 'animated') {
-          items = items.filter((item) => item.type === 'animated');
-        } else if (opts.filter === 'static') {
-          items = items.filter((item) => item.type === 'static');
-        }
-
-        const nextCursor =
-          data.response?.next_cursor &&
-          data.response.next_cursor !== opts.cursor &&
-          defs.length > 0
-            ? data.response.next_cursor
-            : undefined;
-
-        return {
-          items,
-          nextCursor,
-          totalCount:
-            typeof data.response?.total_count === 'number'
-              ? data.response.total_count
-              : undefined,
-        };
-      }
-    } catch (err) {
-      lastErr = err instanceof Error ? err.message : 'CORS / Network error';
-    }
+  const cacheKey = `${parsed.appId ?? ''}|${parsed.searchTerm ?? ''}|${opts.filter ?? 'all'}|${opts.cursor ?? ''}|${fetchCount}`;
+  const cached = searchResultCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+    return cached.data;
   }
 
-  return {
-    items: [],
-    error:
-      lastErr ||
-      'Не удалось подключиться к API Steam (CORS/сеть). Вы можете вставить прямую ссылку на фон Steam (.jpg/.webm) или загрузить файл.',
+  const apiParams = new URLSearchParams({
+    community_item_class: '3',
+    count: String(fetchCount),
+  });
+  if (opts.cursor) apiParams.set('cursor', opts.cursor);
+  if (parsed.appId) apiParams.set('appid', parsed.appId);
+  else if (parsed.searchTerm) apiParams.set('search_term', parsed.searchTerm);
+
+  const localProxyUrl = `/api/steam/rewards?${apiParams.toString()}`;
+  const targetUrl = `https://api.steampowered.com/ILoyaltyRewardsService/QueryRewardItems/v1/?${params.toString()}`;
+  const fallbackCandidates = [
+    { prefix: 'direct', url: targetUrl },
+    { prefix: 'corsproxy', url: `https://corsproxy.io/?url=${encodeURIComponent(targetUrl)}` },
+    { prefix: 'allorigins', url: `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}` },
+  ];
+
+  const orderedFallbacks = lastWorkingProxyPrefix && lastWorkingProxyPrefix !== 'server'
+    ? [
+        ...fallbackCandidates.filter((c) => c.prefix === lastWorkingProxyPrefix),
+        ...fallbackCandidates.filter((c) => c.prefix !== lastWorkingProxyPrefix),
+      ]
+    : fallbackCandidates;
+
+  const parsePayload = (rawData: unknown) => {
+    const data = rawData as {
+      response?: {
+        definitions?: RawRewardItem[];
+        next_cursor?: string;
+        total_count?: number;
+      };
+    };
+    const defs = data?.response?.definitions;
+    if (!Array.isArray(defs)) {
+      throw new Error('Invalid Steam response');
+    }
+    let items = defs
+      .map(mapRewardItem)
+      .filter((x): x is LiveSteamBackgroundResult => x !== null);
+
+    if (opts.filter === 'animated') {
+      items = items.filter((item) => item.type === 'animated');
+    } else if (opts.filter === 'static') {
+      items = items.filter((item) => item.type === 'static');
+    }
+
+    const nextCursor =
+      data.response?.next_cursor &&
+      data.response.next_cursor !== opts.cursor &&
+      defs.length > 0
+        ? data.response.next_cursor
+        : undefined;
+
+    return {
+      items,
+      nextCursor,
+      totalCount:
+        typeof data.response?.total_count === 'number'
+          ? data.response.total_count
+          : undefined,
+    };
   };
+
+  // 1. Primary path: local Express proxy (no CORS blocks, <1s response from Steam)
+  try {
+    const json = await fetchJsonWithSignal(localProxyUrl, undefined, 7000);
+    const parsedRes = parsePayload(json);
+    lastWorkingProxyPrefix = 'server';
+    searchResultCache.set(cacheKey, { ts: Date.now(), data: parsedRes });
+    return parsedRes;
+  } catch {
+    // Fall through to browser-side fallbacks when hosted purely statically (e.g. GitHub Pages)
+  }
+
+  // 2. Fallback: race public endpoints in parallel with short timeout
+  const raceController = new AbortController();
+  try {
+    const winner = await Promise.any(
+      orderedFallbacks.map(async (candidate) => {
+        const json = await fetchJsonWithSignal(candidate.url, raceController.signal, 3500);
+        const parsedRes = parsePayload(json);
+        return { prefix: candidate.prefix, result: parsedRes };
+      })
+    );
+    raceController.abort();
+    lastWorkingProxyPrefix = winner.prefix;
+    searchResultCache.set(cacheKey, { ts: Date.now(), data: winner.result });
+    return winner.result;
+  } catch (err) {
+    raceController.abort();
+    const lastErr = err instanceof AggregateError
+      ? 'Серверы Steam не ответили вовремя.'
+      : err instanceof Error
+      ? err.message
+      : 'CORS / Network error';
+    return {
+      items: [],
+      error: `${lastErr} Вы можете вставить прямую ссылку на фон Steam (.jpg/.webm) или загрузить файл.`,
+    };
+  }
 }

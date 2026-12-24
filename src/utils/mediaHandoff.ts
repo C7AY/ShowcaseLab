@@ -1,5 +1,10 @@
 import { fetchFile } from '@ffmpeg/util';
-import type { ShowcaseMode, SlotRect, WorkshopRows } from '../types/builder';
+import type {
+  ShowcaseMode,
+  SliceFormatMeta,
+  SlotRect,
+  WorkshopRows,
+} from '../types/builder';
 
 export interface VideoHandoffPayload {
   name: string;
@@ -63,5 +68,60 @@ export function setGifCompressorHandoff(payload: GifCompressorHandoff): void {
 export function consumeGifCompressorHandoff(): GifCompressorHandoff | null {
   const current = pendingGifHandoff;
   pendingGifHandoff = null;
+  return current;
+}
+
+export interface BuilderImageHandoff {
+  name: string;
+  blob: Blob;
+  width: number;
+  height: number;
+  isAnimatedGif: boolean;
+  sourceSliceFormat?: SliceFormatMeta;
+}
+
+let pendingBuilderImageHandoff: BuilderImageHandoff | null = null;
+
+export function setBuilderImageHandoff(payload: BuilderImageHandoff): void {
+  pendingBuilderImageHandoff = payload;
+}
+
+export function consumeBuilderImageHandoff(): BuilderImageHandoff | null {
+  const current = pendingBuilderImageHandoff;
+  pendingBuilderImageHandoff = null;
+  return current;
+}
+
+export interface BuilderShowcaseBatchSlot {
+  name: string;
+  blob: Blob;
+  width: number;
+  height: number;
+  isAnimatedGif: boolean;
+  /** Original slot rectangle coordinates on the 1920px Steam grid */
+  slotX: number;
+  slotY: number;
+  slotIndex?: number;
+  slotId?: string;
+}
+
+export interface BuilderShowcaseBatchHandoff {
+  mode: Exclude<ShowcaseMode, 'avatar'>;
+  workshopRows: WorkshopRows;
+  showcaseHeight: number;
+  slots: BuilderShowcaseBatchSlot[];
+}
+
+let pendingBuilderBatchHandoff: BuilderShowcaseBatchHandoff | null = null;
+
+export function setBuilderShowcaseBatchHandoff(
+  payload: BuilderShowcaseBatchHandoff
+): void {
+  pendingBuilderBatchHandoff = payload;
+}
+
+export function consumeBuilderShowcaseBatchHandoff(): BuilderShowcaseBatchHandoff | null {
+  const current = pendingBuilderBatchHandoff;
+  pendingBuilderBatchHandoff = null;
   return current;
 }

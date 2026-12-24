@@ -26,6 +26,12 @@ import {
   drawStyledTextOnCanvas,
   getCharAnimTransform,
 } from '../../utils/studioEffects';
+import {
+  getGifFrameAtTime,
+  isLikelyGifUrl,
+  loadAnimatedGif,
+  type CachedAnimatedGif,
+} from '../../utils/animatedGifCache';
 
 interface LiveDraftShowcaseProps {
   draft: BuilderDraft;
@@ -121,6 +127,7 @@ export function LiveDraftShowcase({
     fxImg: HTMLImageElement | null;
     fxVideo: HTMLVideoElement | null;
     layerImgs: Map<string, HTMLImageElement>;
+    layerGifs: Map<string, CachedAnimatedGif>;
   }>({
     bgImg: null,
     bgVideo: null,
@@ -129,6 +136,7 @@ export function LiveDraftShowcase({
     fxImg: null,
     fxVideo: null,
     layerImgs: new Map(),
+    layerGifs: new Map(),
   });
 
   useEffect(() => {
@@ -156,7 +164,17 @@ export function LiveDraftShowcase({
       Promise.all(
         activeLayers
           .filter((l): l is ImageLayer => l.type === 'image' && l.visible)
-          .map(async (l) => [l.id, await loadImg(l.src)] as const)
+          .map(async (l) => {
+            if (l.isAnimatedGif || l.localBlob || isLikelyGifUrl(l.src, l.mimeType, l.name)) {
+              const gif = await loadAnimatedGif(l.src, {
+                blob: l.localBlob,
+                mimeType: l.mimeType,
+                name: l.name,
+              });
+              if (gif) return { id: l.id, img: null, gif };
+            }
+            return { id: l.id, img: await loadImg(l.src), gif: null };
+          })
       ),
     ]).then(([bgImg, frameImg, fxImg, imgPairs]) => {
       if (cancelled) {
@@ -166,8 +184,10 @@ export function LiveDraftShowcase({
         return;
       }
       const map = new Map<string, HTMLImageElement>();
-      for (const [id, img] of imgPairs) {
-        if (img) map.set(id, img);
+      const gifMap = new Map<string, CachedAnimatedGif>();
+      for (const entry of imgPairs) {
+        if (entry.gif) gifMap.set(entry.id, entry.gif);
+        else if (entry.img) map.set(entry.id, entry.img);
       }
       mediaRef.current = {
         bgImg,
@@ -177,6 +197,7 @@ export function LiveDraftShowcase({
         fxImg,
         fxVideo,
         layerImgs: map,
+        layerGifs: gifMap,
       };
       setAssetsReady((n) => n + 1);
     });
@@ -335,7 +356,8 @@ export function LiveDraftShowcase({
               const lx = layer.x - bounds.x;
               const ly = layer.y - bounds.y;
               if (layer.type === 'image') {
-                const img = media.layerImgs.get(layer.id);
+                const gif = media.layerGifs.get(layer.id);
+                const img = gif ? getGifFrameAtTime(gif, timeSec) : media.layerImgs.get(layer.id);
                 const im = layer as ImageLayer;
                 if (img) {
                   gCtx.translate(lx, ly);
@@ -344,7 +366,7 @@ export function LiveDraftShowcase({
                     (im.flipX ? -1 : 1) * Math.abs(im.scaleX),
                     Math.abs(im.scaleY)
                   );
-                  drawCharacterImageOnCanvas(gCtx, img, im, im.width, im.height);
+                  drawCharacterImageOnCanvas(gCtx, img, im, im.width, im.height, timeSec);
                 }
               } else {
                 const tx = layer as TextLayer;

@@ -1,6 +1,7 @@
 import type { ImageLayer, TextLayer } from '../types/builder';
 import type { CharacterAnimSettings } from '../types/studio';
 import { parseHexColor } from './compositing';
+import { drawContourEffect } from './contourEffects';
 
 function seeded(seed: number): number {
   const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453123;
@@ -55,12 +56,14 @@ export function getCharAnimTransform(anim: CharacterAnimSettings, timeSec: numbe
  */
 export function drawCharacterImageOnCanvas(
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: CanvasImageSource,
   layer: ImageLayer,
   w: number,
-  h: number
+  h: number,
+  timeSec = 0
 ): void {
   const brightness = layer.brightness ?? 1;
+  const contrast = layer.contrast ?? 1;
   const hue = layer.hue ?? 0;
   const saturation = layer.saturation ?? 1;
   const effect = layer.charEffect ?? 'none';
@@ -75,12 +78,44 @@ export function drawCharacterImageOnCanvas(
 
   const filterParts: string[] = [];
   if (Math.abs(brightness - 1) > 0.01) filterParts.push(`brightness(${brightness})`);
+  if (Math.abs(contrast - 1) > 0.01) filterParts.push(`contrast(${contrast})`);
   if (Math.abs(hue) > 0.5) filterParts.push(`hue-rotate(${hue}deg)`);
   if (Math.abs(saturation - 1) > 0.01) filterParts.push(`saturate(${saturation})`);
 
   if (layer.fitToBg) {
     filterParts.push('contrast(0.95)', 'brightness(0.94)', 'saturate(0.9)');
   }
+
+  const natW =
+    img instanceof HTMLImageElement
+      ? img.naturalWidth || img.width
+      : img instanceof HTMLCanvasElement
+      ? img.width
+      : layer.naturalWidth || w;
+  const natH =
+    img instanceof HTMLImageElement
+      ? img.naturalHeight || img.height
+      : img instanceof HTMLCanvasElement
+      ? img.height
+      : layer.naturalHeight || h;
+
+  const hasCrop =
+    (layer.cropX ?? 0) > 0.001 ||
+    (layer.cropY ?? 0) > 0.001 ||
+    (layer.cropW ?? 1) < 0.999 ||
+    (layer.cropH ?? 1) < 0.999;
+
+  const drawImg = () => {
+    if (hasCrop && natW > 0 && natH > 0) {
+      const cx = Math.max(0, Math.min(0.95, layer.cropX ?? 0));
+      const cy = Math.max(0, Math.min(0.95, layer.cropY ?? 0));
+      const cw = Math.max(0.05, Math.min(1 - cx, layer.cropW ?? 1));
+      const ch = Math.max(0.05, Math.min(1 - cy, layer.cropH ?? 1));
+      ctx.drawImage(img, cx * natW, cy * natH, cw * natW, ch * natH, -w / 2, -h / 2, w, h);
+    } else {
+      ctx.drawImage(img, -w / 2, -h / 2, w, h);
+    }
+  };
 
   ctx.save();
   ctx.imageSmoothingEnabled = true;
@@ -94,11 +129,13 @@ export function drawCharacterImageOnCanvas(
     const offY = 8 * strength;
     ctx.save();
     ctx.globalAlpha = 0.42 * strength;
-    ctx.drawImage(img, -w / 2 - offX, -h / 2 - offY, w, h);
+    ctx.translate(-offX, -offY);
+    drawImg();
     ctx.restore();
     ctx.save();
     ctx.globalAlpha = 0.25 * strength;
-    ctx.drawImage(img, -w / 2 + offX, -h / 2 + offY, w, h);
+    ctx.translate(offX, offY);
+    drawImg();
     ctx.restore();
   }
 
@@ -112,7 +149,7 @@ export function drawCharacterImageOnCanvas(
       const a = (i / angles) * Math.PI * 2;
       ctx.shadowOffsetX = Math.cos(a) * r;
       ctx.shadowOffsetY = Math.sin(a) * r;
-      ctx.drawImage(img, -w / 2, -h / 2, w, h);
+      drawImg();
     }
     ctx.restore();
   }
@@ -121,7 +158,7 @@ export function drawCharacterImageOnCanvas(
     ctx.save();
     ctx.shadowColor = rawColor;
     ctx.shadowBlur = 22 * strength;
-    ctx.drawImage(img, -w / 2, -h / 2, w, h);
+    drawImg();
     ctx.restore();
   }
 
@@ -129,9 +166,9 @@ export function drawCharacterImageOnCanvas(
     ctx.save();
     ctx.shadowColor = rawColor;
     ctx.shadowBlur = 42 * strength;
-    ctx.drawImage(img, -w / 2, -h / 2, w, h);
+    drawImg();
     ctx.shadowBlur = 18 * strength;
-    ctx.drawImage(img, -w / 2, -h / 2, w, h);
+    drawImg();
     ctx.restore();
   }
 
@@ -141,11 +178,29 @@ export function drawCharacterImageOnCanvas(
     ctx.shadowBlur = 28 * strength;
     ctx.shadowOffsetX = 10 * strength;
     ctx.shadowOffsetY = 14 * strength;
-    ctx.drawImage(img, -w / 2, -h / 2, w, h);
+    drawImg();
     ctx.restore();
   }
 
-  ctx.drawImage(img, -w / 2, -h / 2, w, h);
+  drawImg();
+
+  // Draw optional animated perimeter contour cleanly without image color filters
+  if (
+    layer.contourEffect &&
+    layer.contourEffect.mode !== 'none' &&
+    layer.contourEffect.intensity > 0
+  ) {
+    ctx.save();
+    ctx.filter = 'none';
+    ctx.shadowColor = 'transparent';
+    ctx.shadowBlur = 0;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 0;
+    ctx.translate(-w / 2, -h / 2);
+    drawContourEffect(ctx, w, h, layer.contourEffect, timeSec);
+    ctx.restore();
+  }
+
   ctx.restore();
 }
 

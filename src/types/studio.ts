@@ -13,7 +13,7 @@ export const MAIN_LAYER_META: Record<
   { label: string; description: string }
 > = {
   background: { label: 'Фон', description: 'Нижний слой (1920 px)' },
-  character: { label: 'Персонаж', description: 'Картинки и текст' },
+  character: { label: 'Изображение', description: 'Картинки, GIF и текст' },
   effects: { label: 'Эффекты', description: 'Частицы и глитч' },
   frame: { label: 'Рамка', description: 'Поверх всех слотов' },
 };
