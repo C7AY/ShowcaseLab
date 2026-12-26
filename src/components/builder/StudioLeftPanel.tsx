@@ -25,6 +25,7 @@ import {
   Trash2,
   Type,
   Upload,
+  UserCircle2,
   UserSquare2,
   Wand2,
 } from 'lucide-react';
@@ -84,7 +85,7 @@ import { ColorPalette14, PercentSlider } from './ColorPalette14';
 import { HoverMediaPreview } from './HoverMediaPreview';
 import { SteamAvatarsSection } from './SteamAvatarsSection';
 
-export type StudioToolTab = 'background' | 'character' | 'text' | 'frame' | 'effects';
+export type StudioToolTab = 'background' | 'avatar' | 'character' | 'text' | 'frame' | 'effects';
 
 interface StudioLeftPanelProps {
   activeTab: StudioToolTab;
@@ -96,6 +97,11 @@ interface StudioLeftPanelProps {
   onClearSteamAvatar?: () => void;
   onSelectSteamAvatarFrame?: (frame: SteamAvatarFrameChoice) => void;
   onClearSteamAvatarFrame?: () => void;
+  onUploadCustomAvatar?: (file: File) => void;
+  customAvatarLayer?: ImageLayer | null;
+  onUpdateCustomAvatar?: (patch: Partial<ImageLayer>) => void;
+  onClearCustomAvatar?: () => void;
+  onResetCustomAvatar?: () => void;
   // Background
   background: BackgroundState;
   bgTransform: BackgroundTransform;
@@ -177,6 +183,11 @@ export function StudioLeftPanel({
   onClearSteamAvatar,
   onSelectSteamAvatarFrame,
   onClearSteamAvatarFrame,
+  onUploadCustomAvatar,
+  customAvatarLayer = null,
+  onUpdateCustomAvatar,
+  onClearCustomAvatar,
+  onResetCustomAvatar,
   background,
   bgTransform,
   bgLocked,
@@ -466,7 +477,9 @@ export function StudioLeftPanel({
   };
 
   const tabs: Array<{ id: StudioToolTab; label: string; icon: typeof ImageIcon }> = [
-    { id: 'background', label: 'Фон', icon: ImageIcon },
+    activeZone === 'avatar'
+      ? { id: 'avatar', label: 'Аватар', icon: UserCircle2 }
+      : { id: 'background', label: 'Фон', icon: ImageIcon },
     { id: 'character', label: 'Изображение', icon: UserSquare2 },
     { id: 'text', label: 'Текст', icon: Type },
     { id: 'frame', label: 'Рамка', icon: Frame },
@@ -494,7 +507,11 @@ export function StudioLeftPanel({
         <div
           role="tablist"
           aria-label="Разделы конструктора"
-          className="grid grid-cols-[0.75fr_1.48fr_0.82fr_0.88fr_1.07fr] gap-1 rounded-xl bg-[#0d0d0f] p-1 border border-white/[0.06]"
+          className={`grid gap-1 rounded-xl bg-[#0d0d0f] p-1 border border-white/[0.06] ${
+            activeZone === 'avatar'
+              ? 'grid-cols-[0.9fr_1.42fr_0.78fr_0.86fr_1.04fr]'
+              : 'grid-cols-[0.75fr_1.48fr_0.82fr_0.88fr_1.07fr]'
+          }`}
         >
           {tabs.map((tab) => {
             const Icon = tab.icon;
@@ -527,22 +544,26 @@ export function StudioLeftPanel({
         ref={bgScrollContainerRef}
         className="p-4 space-y-4 overflow-y-auto max-h-[700px]"
       >
+        {/* ================= 0. АВАТАР (только в зоне аватара) ================= */}
+        {activeTab === 'avatar' && activeZone === 'avatar' && onSelectSteamAvatar && onClearSteamAvatar && (
+          <SteamAvatarsSection
+            selectedAvatar={steamAvatar}
+            selectedAvatarFrame={steamAvatarFrame}
+            onSelectAvatar={onSelectSteamAvatar}
+            onClearAvatar={onClearSteamAvatar}
+            onSelectAvatarFrame={onSelectSteamAvatarFrame}
+            onClearAvatarFrame={onClearSteamAvatarFrame}
+            onUploadCustomAvatar={onUploadCustomAvatar}
+            customAvatarLayer={customAvatarLayer}
+            onUpdateCustomAvatar={onUpdateCustomAvatar}
+            onClearCustomAvatar={onClearCustomAvatar}
+            onResetCustomAvatar={onResetCustomAvatar}
+          />
+        )}
+
         {/* ================= 1. ФОН ================= */}
         {activeTab === 'background' && (
           <div className="space-y-3.5">
-            {activeZone === 'avatar' && onSelectSteamAvatar && onClearSteamAvatar && (
-              <div className="border-b border-white/[0.08] pb-4">
-                <SteamAvatarsSection
-                  selectedAvatar={steamAvatar}
-                  selectedAvatarFrame={steamAvatarFrame}
-                  onSelectAvatar={onSelectSteamAvatar}
-                  onClearAvatar={onClearSteamAvatar}
-                  onSelectAvatarFrame={onSelectSteamAvatarFrame}
-                  onClearAvatarFrame={onClearSteamAvatarFrame}
-                />
-              </div>
-            )}
-
             <h3 className="text-sm font-semibold text-white">Настройка фона</h3>
 
             <form

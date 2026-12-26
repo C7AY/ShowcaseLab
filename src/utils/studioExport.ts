@@ -8,10 +8,13 @@ import type {
   ImageLayer,
   ShowcaseMode,
   SlotRect,
+  SteamProfileMeta,
   TextLayer,
   WorkshopRows,
   ZoneSceneState,
 } from '../types/builder';
+import type { SteamAvatarChoice, SteamAvatarFrameChoice } from './steamAvatarSearch';
+import { buildSteamMediaProxyUrl, unwrapSteamMediaUrl } from './steamProfileImport';
 import type {
   BackgroundTransform,
   CharacterAnimSettings,
@@ -63,7 +66,28 @@ export interface StudioExportOptions {
   effectSettings: EffectSettings;
   glitchSettings: GlitchSettings;
   extraZones?: StudioExportExtraZone[];
+  steamAvatar?: SteamAvatarChoice | null;
+  steamAvatarFrame?: SteamAvatarFrameChoice | null;
+  steamProfileMeta?: SteamProfileMeta | null;
+  backgroundLinks?: { pointsShopUrl?: string; marketUrl?: string };
+  showcasesMeta?: Array<{
+    id?: string;
+    title: string;
+    mode: ShowcaseMode;
+    workshopRows: WorkshopRows;
+    height: number;
+    slots: SlotRect[];
+  }>;
   onProgress?: (percent: number, label: string) => void;
+}
+
+export interface ExportedReadmeFileEntry {
+  name: string;
+  sizeBytes: number;
+  overLimit: boolean;
+  width: number;
+  height: number;
+  zoneId: string;
 }
 
 export function isSceneAnimated(opts: {
@@ -171,6 +195,180 @@ function seekVideo(v: HTMLVideoElement, timeSec: number): Promise<void> {
     v.addEventListener('seeked', done);
     v.currentTime = t;
   });
+}
+
+function isImageLayerUnmodified(im: ImageLayer): boolean {
+  if (im.opacity < 0.99 || im.flipX || Math.abs(im.rotation) > 0.1) return false;
+  if (im.charEffect && im.charEffect !== 'none') return false;
+  if (im.contourEffect && im.contourEffect.mode !== 'none' && im.contourEffect.intensity > 0) {
+    return false;
+  }
+  if (im.brightness !== undefined && Math.abs(im.brightness - 1) > 0.01) return false;
+  if (im.contrast !== undefined && Math.abs(im.contrast - 1) > 0.01) return false;
+  if (im.saturation !== undefined && Math.abs(im.saturation - 1) > 0.01) return false;
+  if (im.hue !== undefined && Math.abs(im.hue) > 0.5) return false;
+  if (
+    (im.cropX && im.cropX > 0.001) ||
+    (im.cropY && im.cropY > 0.001) ||
+    (im.cropW !== undefined && im.cropW < 0.999) ||
+    (im.cropH !== undefined && im.cropH < 0.999)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * If every slot in a zone is covered 1:1 by a single unmodified local GIF blob
+ * and no global frame/effect/glitch/animation is applied, we can copy the exact
+ * original GIF bytes directly into the ZIP (lossless duration, FPS, quality).
+ */
+function tryGetDirectGifSlotBlobs(params: {
+  slots: SlotRect[];
+  layers: CanvasLayer[];
+  groupFlags: LayerGroupFlagsMap;
+  characterAnim: CharacterAnimSettings;
+  frameSettings: FrameSettings;
+  effectSettings: EffectSettings;
+  glitchSettings: GlitchSettings;
+}): Map<string, Blob> | null {
+  const {
+    slots,
+    layers,
+    groupFlags,
+    characterAnim,
+    frameSettings,
+    effectSettings,
+    glitchSettings,
+  } = params;
+
+  if (!groupFlags.character.visible) return null;
+  if (characterAnim.mode !== 'none') return null;
+  if (glitchSettings.mode !== 'off' && glitchSettings.strength > 0) return null;
+  if (groupFlags.frame.visible && frameSettings.assetUrl) return null;
+  if (groupFlags.effects.visible && effectSettings.assetUrl) return null;
+
+  const visibleLayers = layers.filter((l) => l.visible);
+  if (visibleLayers.length !== slots.length || slots.length === 0) return null;
+  if (!visibleLayers.every((l) => l.type === 'image')) return null;
+
+  const result = new Map<string, Blob>();
+  const usedIds = new Set<string>();
+
+  for (const slot of slots) {
+    const match = (visibleLayers as ImageLayer[]).find((im) => {
+      if (usedIds.has(im.id)) return false;
+      if (!im.localBlob) return false;
+      const isGif =
+        im.isAnimatedGif ||
+        /image\/gif/i.test(im.localBlob.type || '') ||
+        isLikelyGifUrl(im.src, im.mimeType, im.name);
+      if (!isGif) return false;
+      if (!isImageLayerUnmodified(im)) return false;
+
+      const drawnW = im.width * Math.abs(im.scaleX);
+      const drawnH = im.height * Math.abs(im.scaleY);
+      const fitsSlotSize =
+        Math.abs(drawnW - slot.width) <= 4 && Math.abs(drawnH - slot.height) <= 4;
+      const fitsNatural =
+        im.naturalWidth > 0 &&
+        im.naturalHeight > 0 &&
+        Math.abs(im.naturalWidth - slot.width) <= 4 &&
+        Math.abs(im.naturalHeight - slot.height) <= 4;
+      // Layer x,y are positioned around center or top-left depending on draw helper;
+      // check both center match and top-left match safely.
+      const centerDist =
+        Math.hypot(im.x - (slot.x + slot.width / 2), im.y - (slot.y + slot.height / 2));
+      const topLeftDist = Math.hypot(im.x - slot.x, im.y - slot.y);
+      const fitsPos = centerDist <= 4 || topLeftDist <= 4;
+
+      return fitsSlotSize && fitsNatural && fitsPos;
+    });
+
+    if (!match || !match.localBlob) return null;
+    usedIds.add(match.id);
+    result.set(slot.id, match.localBlob);
+  }
+
+  return result;
+}
+
+interface GifFrameScheduleItem {
+  timeSec: number;
+  delayMs: number;
+}
+
+/**
+ * Computes faithful frame timestamps and delays from decoded GIF layers (or video duration)
+ * instead of truncating every export to 2.5s / 12 FPS.
+ */
+function buildGifFrameSchedule(
+  decodedGifs: CachedAnimatedGif[],
+  hasVideoSource: boolean,
+  videoDurationSec: number
+): GifFrameScheduleItem[] {
+  const MAX_FRAMES = 180;
+  const MAX_DURATION_SEC = 12;
+
+  if (decodedGifs.length > 0) {
+    const longest = decodedGifs.reduce((best, cur) =>
+      cur.totalDurationMs > best.totalDurationMs ? cur : best
+    );
+
+    // Exact native timestamps when one GIF drives the scene without conflicting video
+    if (
+      decodedGifs.length === 1 &&
+      !hasVideoSource &&
+      longest.frames.length > 1 &&
+      longest.frames.length <= MAX_FRAMES
+    ) {
+      let accMs = 0;
+      return longest.frames.map((_, idx) => {
+        const delayMs = Math.max(20, Math.round(longest.delaysMs[idx] ?? 100));
+        const item: GifFrameScheduleItem = { timeSec: accMs / 1000, delayMs };
+        accMs += delayMs;
+        return item;
+      });
+    }
+
+    const totalSec = Math.min(
+      MAX_DURATION_SEC,
+      Math.max(1, longest.totalDurationMs / 1000)
+    );
+    const nativeFps =
+      longest.totalDurationMs > 0
+        ? (longest.frames.length / (longest.totalDurationMs / 1000))
+        : 15;
+    const fps = Math.max(10, Math.min(25, Math.round(nativeFps || 15)));
+    const frameCount = Math.max(10, Math.min(MAX_FRAMES, Math.round(totalSec * fps)));
+    const delayMs = Math.max(20, Math.round((totalSec * 1000) / frameCount));
+    return Array.from({ length: frameCount }, (_, i) => ({
+      timeSec: (i / frameCount) * totalSec,
+      delayMs,
+    }));
+  }
+
+  // Video background / shimmer / procedural animation fallback
+  const fallbackDur =
+    hasVideoSource && Number.isFinite(videoDurationSec) && videoDurationSec > 0
+      ? Math.min(6, Math.max(2.5, videoDurationSec))
+      : 4.0;
+  const fps = 15;
+  const frameCount = Math.max(15, Math.min(MAX_FRAMES, Math.round(fallbackDur * fps)));
+  const delayMs = Math.max(20, Math.round((fallbackDur * 1000) / frameCount));
+  return Array.from({ length: frameCount }, (_, i) => ({
+    timeSec: (i / frameCount) * fallbackDur,
+    delayMs,
+  }));
+}
+
+async function loadAvatarImageWithFallback(url: string): Promise<HTMLImageElement | null> {
+  const direct = await loadImg(url);
+  if (direct) return direct;
+  if (/^https?:\/\//i.test(url)) {
+    return loadImg(buildSteamMediaProxyUrl(url));
+  }
+  return null;
 }
 
 // Character transform helper imported from ./studioEffects
@@ -509,6 +707,8 @@ export async function exportStudioToZip(
 
   const zip = new JSZip();
   const outputFiles: Array<{ name: string; sizeBytes: number; overLimit: boolean }> = [];
+  const exportedEntries: ExportedReadmeFileEntry[] = [];
+  const primaryZoneId = opts.showcasesMeta?.[0]?.id || 'primary';
 
   try {
     if (!effectiveAnimated) {
@@ -541,76 +741,134 @@ export async function exportStudioToZip(
             sizeBytes: blob.size,
             overLimit: blob.size >= STEAM_GIF_LIMIT_BYTES,
           });
+          exportedEntries.push({
+            name: slot.filename,
+            sizeBytes: blob.size,
+            overLimit: blob.size >= STEAM_GIF_LIMIT_BYTES,
+            width: Math.round(slot.width),
+            height: Math.round(slot.height),
+            zoneId: primaryZoneId,
+          });
         }
       }
     } else {
-      const fps = 12;
-      const durationSec = 2.5;
-      const frameCount = Math.round(fps * durationSec);
-      const delayMs = Math.round(1000 / fps);
-
-      const slotEncoders = slots.map((slot) => {
-        const c = document.createElement('canvas');
-        c.width = Math.round(slot.width);
-        c.height = Math.round(slot.height);
-        const cx = c.getContext('2d', { willReadFrequently: true });
-        return {
-          slot,
-          canvas: c,
-          ctx: cx!,
-          encoder: GIFEncoder(),
-          gifName: slot.filename.replace(/\.png$/i, '.gif'),
-        };
+      const directBlobs = tryGetDirectGifSlotBlobs({
+        slots,
+        layers,
+        groupFlags,
+        characterAnim,
+        frameSettings,
+        effectSettings,
+        glitchSettings,
       });
 
-      for (let i = 0; i < frameCount; i++) {
-        await drawSceneAtTime(i / fps);
-
-        for (const item of slotEncoders) {
-          const sx = Math.round(item.slot.x - bounds.x);
-          const sy = Math.round(item.slot.y - bounds.y);
-          item.ctx.clearRect(0, 0, item.canvas.width, item.canvas.height);
-          item.ctx.drawImage(
-            master,
-            sx,
-            sy,
-            item.canvas.width,
-            item.canvas.height,
-            0,
-            0,
-            item.canvas.width,
-            item.canvas.height
-          );
-          const pixels = item.ctx.getImageData(
-            0,
-            0,
-            item.canvas.width,
-            item.canvas.height
-          ).data;
-          const palette = quantize(pixels, 128, { format: 'rgb565' });
-          const indexed = applyPalette(pixels, palette, 'rgb565');
-          item.encoder.writeFrame(indexed, item.canvas.width, item.canvas.height, {
-            palette,
-            delay: delayMs,
-            repeat: 0,
+      if (directBlobs) {
+        onProgress?.(60, 'Сохранение оригинальных GIF без перекодирования...');
+        for (const slot of slots) {
+          const blob = directBlobs.get(slot.id);
+          if (!blob) continue;
+          const gifName = slot.filename.replace(/\.png$/i, '.gif');
+          zip.file(gifName, blob);
+          outputFiles.push({
+            name: gifName,
+            sizeBytes: blob.size,
+            overLimit: blob.size >= STEAM_GIF_LIMIT_BYTES,
+          });
+          exportedEntries.push({
+            name: gifName,
+            sizeBytes: blob.size,
+            overLimit: blob.size >= STEAM_GIF_LIMIT_BYTES,
+            width: Math.round(slot.width),
+            height: Math.round(slot.height),
+            zoneId: primaryZoneId,
           });
         }
+      } else {
+        const hasVideoSrc = Boolean(bgVideo || shimmerVideo || effectVideo);
+        const videoDur = Math.max(
+          bgVideo?.duration || 0,
+          shimmerVideo?.duration || 0,
+          effectVideo?.duration || 0
+        );
+        const schedule = buildGifFrameSchedule(
+          Array.from(loadedLayerGifs.values()),
+          hasVideoSrc,
+          videoDur
+        );
+        const frameCount = schedule.length;
 
-        const pct = Math.min(92, Math.round(((i + 1) / frameCount) * 84) + 8);
-        onProgress?.(pct, `Запись GIF-кадра ${i + 1} из ${frameCount}`);
-        await new Promise((r) => window.setTimeout(r, 0));
-      }
-
-      for (const item of slotEncoders) {
-        item.encoder.finish();
-        const bytes = item.encoder.bytes();
-        const blob = new Blob([new Uint8Array(bytes)], { type: 'image/gif' });
-        zip.file(item.gifName, blob);
-        outputFiles.push({
-          name: item.gifName,
-          sizeBytes: blob.size,
-          overLimit: blob.size >= STEAM_GIF_LIMIT_BYTES,
+        const slotEncoders = slots.map((slot) => {
+          const c = document.createElement('canvas');
+          c.width = Math.round(slot.width);
+          c.height = Math.round(slot.height);
+          const cx = c.getContext('2d', { willReadFrequently: true });
+          return {
+            slot,
+            canvas: c,
+            ctx: cx!,
+            encoder: GIFEncoder(),
+            gifName: slot.filename.replace(/\.png$/i, '.gif'),
+          };
         });
+
+        for (let i = 0; i < frameCount; i++) {
+          const step = schedule[i];
+          await drawSceneAtTime(step.timeSec);
+
+          for (const item of slotEncoders) {
+            const sx = Math.round(item.slot.x - bounds.x);
+            const sy = Math.round(item.slot.y - bounds.y);
+            item.ctx.clearRect(0, 0, item.canvas.width, item.canvas.height);
+            item.ctx.drawImage(
+              master,
+              sx,
+              sy,
+              item.canvas.width,
+              item.canvas.height,
+              0,
+              0,
+              item.canvas.width,
+              item.canvas.height
+            );
+            const pixels = item.ctx.getImageData(
+              0,
+              0,
+              item.canvas.width,
+              item.canvas.height
+            ).data;
+            const palette = quantize(pixels, 256, { format: 'rgb565' });
+            const indexed = applyPalette(pixels, palette, 'rgb565');
+            item.encoder.writeFrame(indexed, item.canvas.width, item.canvas.height, {
+              palette,
+              delay: step.delayMs,
+              repeat: 0,
+            });
+          }
+
+          const pct = Math.min(92, Math.round(((i + 1) / frameCount) * 84) + 8);
+          onProgress?.(pct, `Запись GIF-кадра ${i + 1} из ${frameCount}`);
+          await new Promise((r) => window.setTimeout(r, 0));
+        }
+
+        for (const item of slotEncoders) {
+          item.encoder.finish();
+          const bytes = item.encoder.bytes();
+          const blob = new Blob([new Uint8Array(bytes)], { type: 'image/gif' });
+          zip.file(item.gifName, blob);
+          outputFiles.push({
+            name: item.gifName,
+            sizeBytes: blob.size,
+            overLimit: blob.size >= STEAM_GIF_LIMIT_BYTES,
+          });
+          exportedEntries.push({
+            name: item.gifName,
+            sizeBytes: blob.size,
+            overLimit: blob.size >= STEAM_GIF_LIMIT_BYTES,
+            width: Math.round(item.slot.width),
+            height: Math.round(item.slot.height),
+            zoneId: primaryZoneId,
+          });
+        }
       }
     }
 
@@ -618,6 +876,52 @@ export async function exportStudioToZip(
     const allReadmeSlots: SlotRect[] = [...slots];
     for (const zone of extraZones) {
       onProgress?.(93, `Рендер зоны: ${zone.label}...`);
+      // Special path: export imported/selected Steam avatar directly instead of background crop
+      if (
+        zone.id === 'avatar' &&
+        zone.scene.layers.length === 0 &&
+        opts.steamAvatar?.gifUrl
+      ) {
+        const avImg = await loadAvatarImageWithFallback(opts.steamAvatar.gifUrl);
+        if (avImg) {
+          const avSlot = zone.slots[0];
+          const c = document.createElement('canvas');
+          c.width = Math.round(avSlot?.width ?? STEAM_GRID.AVATAR_SIZE);
+          c.height = Math.round(avSlot?.height ?? STEAM_GRID.AVATAR_SIZE);
+          const cx = c.getContext('2d');
+          if (cx) {
+            setHighQuality(cx);
+            cx.fillStyle = '#0b0e14';
+            cx.fillRect(0, 0, c.width, c.height);
+            const nw = avImg.naturalWidth || c.width;
+            const nh = avImg.naturalHeight || c.height;
+            const scale = Math.max(c.width / nw, c.height / nh);
+            const dw = nw * scale;
+            const dh = nh * scale;
+            cx.drawImage(avImg, (c.width - dw) / 2, (c.height - dh) / 2, dw, dh);
+            const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'));
+            if (blob && avSlot) {
+              zip.file(avSlot.filename, blob);
+              allReadmeSlots.push(avSlot);
+              outputFiles.push({
+                name: avSlot.filename,
+                sizeBytes: blob.size,
+                overLimit: blob.size >= STEAM_GIF_LIMIT_BYTES,
+              });
+              exportedEntries.push({
+                name: avSlot.filename,
+                sizeBytes: blob.size,
+                overLimit: blob.size >= STEAM_GIF_LIMIT_BYTES,
+                width: c.width,
+                height: c.height,
+                zoneId: 'avatar',
+              });
+              continue;
+            }
+          }
+        }
+      }
+
       const zBounds = getShowcaseBounds(zone.slots);
       const zW = Math.max(1, Math.round(zBounds.width));
       const zH = Math.max(1, Math.round(zBounds.height));
@@ -842,59 +1146,121 @@ export async function exportStudioToZip(
                 sizeBytes: blob.size,
                 overLimit: blob.size >= STEAM_GIF_LIMIT_BYTES,
               });
+              exportedEntries.push({
+                name: slot.filename,
+                sizeBytes: blob.size,
+                overLimit: blob.size >= STEAM_GIF_LIMIT_BYTES,
+                width: Math.round(slot.width),
+                height: Math.round(slot.height),
+                zoneId: zone.id,
+              });
             }
           }
         } else {
-          const zFps = 12;
-          const zFrames = Math.round(zFps * 2.5);
-          const zDelay = Math.round(1000 / zFps);
-          const encoders = zone.slots.map((slot) => {
-            const c = document.createElement('canvas');
-            c.width = Math.round(slot.width);
-            c.height = Math.round(slot.height);
-            return {
-              slot,
-              canvas: c,
-              ctx: c.getContext('2d', { willReadFrequently: true })!,
-              encoder: GIFEncoder(),
-              gifName: slot.filename.replace(/\.png$/i, '.gif'),
-            };
+          const zDirectBlobs = tryGetDirectGifSlotBlobs({
+            slots: zone.slots,
+            layers: zone.scene.layers,
+            groupFlags: zone.scene.groupFlags,
+            characterAnim: zone.scene.characterAnim,
+            frameSettings: zone.scene.frameSettings,
+            effectSettings: zone.scene.effectSettings,
+            glitchSettings: zone.scene.glitchSettings,
           });
-          for (let fi = 0; fi < zFrames; fi++) {
-            await drawZoneAt(fi / zFps);
-            for (const item of encoders) {
-              item.ctx.clearRect(0, 0, item.canvas.width, item.canvas.height);
-              item.ctx.drawImage(
-                zMaster,
-                Math.round(item.slot.x - zBounds.x),
-                Math.round(item.slot.y - zBounds.y),
-                item.canvas.width,
-                item.canvas.height,
-                0,
-                0,
-                item.canvas.width,
-                item.canvas.height
-              );
-              const px = item.ctx.getImageData(0, 0, item.canvas.width, item.canvas.height).data;
-              const pal = quantize(px, 128, { format: 'rgb565' });
-              item.encoder.writeFrame(applyPalette(px, pal, 'rgb565'), item.canvas.width, item.canvas.height, {
-                palette: pal,
-                delay: zDelay,
-                repeat: 0,
+          if (zDirectBlobs) {
+            for (const slot of zone.slots) {
+              const blob = zDirectBlobs.get(slot.id);
+              if (!blob) continue;
+              const gifName = slot.filename.replace(/\.png$/i, '.gif');
+              zip.file(gifName, blob);
+              allReadmeSlots.push(slot);
+              outputFiles.push({
+                name: gifName,
+                sizeBytes: blob.size,
+                overLimit: blob.size >= STEAM_GIF_LIMIT_BYTES,
+              });
+              exportedEntries.push({
+                name: gifName,
+                sizeBytes: blob.size,
+                overLimit: blob.size >= STEAM_GIF_LIMIT_BYTES,
+                width: Math.round(slot.width),
+                height: Math.round(slot.height),
+                zoneId: zone.id,
               });
             }
-            await new Promise((r) => window.setTimeout(r, 0));
-          }
-          for (const item of encoders) {
-            item.encoder.finish();
-            const blob = new Blob([new Uint8Array(item.encoder.bytes())], { type: 'image/gif' });
-            zip.file(item.gifName, blob);
-            allReadmeSlots.push(item.slot);
-            outputFiles.push({
-              name: item.gifName,
-              sizeBytes: blob.size,
-              overLimit: blob.size >= STEAM_GIF_LIMIT_BYTES,
+          } else {
+            const zHasVideoSrc = Boolean(bgVideo || zShimmerVid || zFxVid);
+            const zVideoDur = Math.max(
+              bgVideo?.duration || 0,
+              zShimmerVid?.duration || 0,
+              zFxVid?.duration || 0
+            );
+            const zSchedule = buildGifFrameSchedule(
+              Array.from(zLayerGifs.values()),
+              zHasVideoSrc,
+              zVideoDur
+            );
+            const encoders = zone.slots.map((slot) => {
+              const c = document.createElement('canvas');
+              c.width = Math.round(slot.width);
+              c.height = Math.round(slot.height);
+              return {
+                slot,
+                canvas: c,
+                ctx: c.getContext('2d', { willReadFrequently: true })!,
+                encoder: GIFEncoder(),
+                gifName: slot.filename.replace(/\.png$/i, '.gif'),
+              };
             });
+            for (let fi = 0; fi < zSchedule.length; fi++) {
+              const step = zSchedule[fi];
+              await drawZoneAt(step.timeSec);
+              for (const item of encoders) {
+                item.ctx.clearRect(0, 0, item.canvas.width, item.canvas.height);
+                item.ctx.drawImage(
+                  zMaster,
+                  Math.round(item.slot.x - zBounds.x),
+                  Math.round(item.slot.y - zBounds.y),
+                  item.canvas.width,
+                  item.canvas.height,
+                  0,
+                  0,
+                  item.canvas.width,
+                  item.canvas.height
+                );
+                const px = item.ctx.getImageData(0, 0, item.canvas.width, item.canvas.height).data;
+                const pal = quantize(px, 256, { format: 'rgb565' });
+                item.encoder.writeFrame(
+                  applyPalette(px, pal, 'rgb565'),
+                  item.canvas.width,
+                  item.canvas.height,
+                  {
+                    palette: pal,
+                    delay: step.delayMs,
+                    repeat: 0,
+                  }
+                );
+              }
+              await new Promise((r) => window.setTimeout(r, 0));
+            }
+            for (const item of encoders) {
+              item.encoder.finish();
+              const blob = new Blob([new Uint8Array(item.encoder.bytes())], { type: 'image/gif' });
+              zip.file(item.gifName, blob);
+              allReadmeSlots.push(item.slot);
+              outputFiles.push({
+                name: item.gifName,
+                sizeBytes: blob.size,
+                overLimit: blob.size >= STEAM_GIF_LIMIT_BYTES,
+              });
+              exportedEntries.push({
+                name: item.gifName,
+                sizeBytes: blob.size,
+                overLimit: blob.size >= STEAM_GIF_LIMIT_BYTES,
+                width: Math.round(item.slot.width),
+                height: Math.round(item.slot.height),
+                zoneId: zone.id,
+              });
+            }
           }
         }
       } finally {
@@ -916,6 +1282,13 @@ export async function exportStudioToZip(
       isGif: effectiveAnimated,
       slots: allReadmeSlots,
       files: outputFiles,
+      background: opts.background,
+      backgroundLinks: opts.backgroundLinks,
+      steamAvatar: opts.steamAvatar,
+      steamAvatarFrame: opts.steamAvatarFrame,
+      steamProfileMeta: opts.steamProfileMeta,
+      showcasesMeta: opts.showcasesMeta,
+      exportedEntries,
     });
     zip.file('README.txt', readme);
 
@@ -957,30 +1330,225 @@ export function buildSteamUploadReadme(params: {
   isGif: boolean;
   slots: SlotRect[];
   files: Array<{ name: string; sizeBytes: number; overLimit: boolean }>;
+  exportedEntries?: ExportedReadmeFileEntry[];
+  background?: BackgroundState;
+  backgroundLinks?: { pointsShopUrl?: string; marketUrl?: string };
+  steamAvatar?: SteamAvatarChoice | null;
+  steamAvatarFrame?: SteamAvatarFrameChoice | null;
+  steamProfileMeta?: SteamProfileMeta | null;
+  showcasesMeta?: Array<{
+    id?: string;
+    title: string;
+    mode: ShowcaseMode;
+    workshopRows: WorkshopRows;
+    height: number;
+    slots: SlotRect[];
+  }>;
 }): string {
-  const { zipFilename, mode, workshopRows, isGif, slots, files } = params;
-  const anyOver = files.some((f) => f.overLimit);
+  const {
+    zipFilename,
+    mode,
+    workshopRows,
+    isGif,
+    slots,
+    files,
+    exportedEntries,
+    background,
+    backgroundLinks,
+    steamAvatar,
+    steamAvatarFrame,
+    steamProfileMeta,
+    showcasesMeta,
+  } = params;
+
+  const entries: ExportedReadmeFileEntry[] =
+    exportedEntries && exportedEntries.length > 0
+      ? exportedEntries
+      : files.map((f, idx) => {
+          const slot = slots[idx];
+          const isAv = mode === 'avatar' || /^avatar\./i.test(f.name);
+          return {
+            name: f.name,
+            sizeBytes: f.sizeBytes,
+            overLimit: f.overLimit,
+            width: slot ? Math.round(slot.width) : 0,
+            height: slot ? Math.round(slot.height) : 0,
+            zoneId: isAv ? 'avatar' : showcasesMeta?.[0]?.id || 'primary',
+          };
+        });
+
+  const avatarEntry =
+    entries.find((e) => e.zoneId === 'avatar' || /^avatar\./i.test(e.name)) ?? null;
+  const nonAvatarEntries = entries.filter((e) => e !== avatarEntry);
+
+  interface ReadmeShowcaseSection {
+    title: string;
+    mode: ShowcaseMode;
+    workshopRows: WorkshopRows;
+    height: number;
+    files: ExportedReadmeFileEntry[];
+  }
+
+  const showcaseSections: ReadmeShowcaseSection[] = [];
+  if (showcasesMeta && showcasesMeta.length > 0) {
+    const usedNames = new Set<string>();
+    showcasesMeta.forEach((sc, idx) => {
+      const scId = sc.id || (idx === 0 ? 'primary' : '');
+      const matched = nonAvatarEntries.filter(
+        (e) => !usedNames.has(e.name) && scId && e.zoneId === scId
+      );
+      matched.forEach((m) => usedNames.add(m.name));
+      if (matched.length > 0) {
+        showcaseSections.push({
+          title: sc.title,
+          mode: sc.mode,
+          workshopRows: sc.workshopRows,
+          height: sc.height,
+          files: matched,
+        });
+      }
+    });
+    const leftover = nonAvatarEntries.filter((e) => !usedNames.has(e.name));
+    if (leftover.length > 0 && showcaseSections.length === 0) {
+      showcaseSections.push({
+        title: showcasesMeta[0].title,
+        mode: showcasesMeta[0].mode,
+        workshopRows: showcasesMeta[0].workshopRows,
+        height: showcasesMeta[0].height,
+        files: leftover,
+      });
+    } else if (leftover.length > 0) {
+      showcaseSections[showcaseSections.length - 1].files.push(...leftover);
+    }
+  } else if (mode !== 'avatar' && nonAvatarEntries.length > 0) {
+    showcaseSections.push({
+      title: MODE_TITLES[mode],
+      mode,
+      workshopRows,
+      height: 0,
+      files: nonAvatarEntries,
+    });
+  }
+
+  const formatEntryLine = (f: ExportedReadmeFileEntry, idx: number) => {
+    const dims = f.width > 0 && f.height > 0 ? `${f.width}×${f.height} px` : '';
+    const warn = f.overLimit
+      ? '  [!] ПРЕВЫШАЕТ 5 МБ — сожмите в ShowCaseLab -> "Сжатие GIF"'
+      : '  [OK]';
+    return `    ${idx + 1}) ${f.name}${dims ? ` (${dims})` : ''} — ${formatFileSizeMb(f.sizeBytes)}${warn}`;
+  };
+
+  const getCleanExternalUrl = (raw?: string | null) => {
+    const u = unwrapSteamMediaUrl(raw || '');
+    return /^https?:\/\//i.test(u) ? u : '';
+  };
+
+  const anyOver = entries.some((f) => f.overLimit);
   const sep = '================================================================';
   const lines: string[] = [
     sep,
-    'ShowCaseLab — ПОЛНАЯ ИНСТРУКЦИЯ ПО ЗАГРУЗКЕ ВИТРИНЫ В STEAM',
+    'ShowCaseLab — ПОЛНАЯ ИНСТРУКЦИЯ И ССЫЛКИ ДЛЯ ПРОФИЛЯ STEAM',
     sep,
     '',
     `Архив: ${zipFilename}`,
-    `Режим витрины: ${MODE_TITLES[mode]}${mode === 'workshop' ? ` (${workshopRows} ряд(а))` : ''}`,
+    `Основная витрина: ${MODE_TITLES[mode]}${mode === 'workshop' ? ` (${workshopRows} ряд(а))` : ''}`,
     `Формат файлов: ${isGif ? 'Анимированный GIF' : 'Статичный PNG'}`,
     '',
-    '1. СОДЕРЖИМОЕ АРХИВА (ПРОВЕРКА ЛИМИТА STEAM 5 МБ)',
+    '0. МАТЕРИАЛЫ И ДАННЫЕ ПРОФИЛЯ',
     '----------------------------------------------------------------',
-    ...files.map((f, idx) => {
-      const slot = slots[idx];
-      const dims = slot ? `${Math.round(slot.width)}×${Math.round(slot.height)} px` : '';
-      const warn = f.overLimit
-        ? '  [!] ПРЕВЫШАЕТ 5 МБ — сожмите в ShowCaseLab -> "Сжатие GIF"'
-        : '  [OK]';
-      return `  ${idx + 1}) ${f.name}${dims ? ` (${dims})` : ''} — ${formatFileSizeMb(f.sizeBytes)}${warn}`;
-    }),
   ];
+
+  const bgCleanUrl = getCleanExternalUrl(background?.url);
+  if (background && background.url) {
+    lines.push(
+      `  Фон профиля: ${background.name || 'Без названия'} (${background.isVideo ? 'анимированный' : 'статичный'}, ${background.naturalWidth}×${background.naturalHeight} px)`
+    );
+    if (bgCleanUrl) {
+      lines.push(`    URL файла: ${bgCleanUrl}`);
+    }
+    if (backgroundLinks?.pointsShopUrl) {
+      lines.push(`    Магазин очков: ${backgroundLinks.pointsShopUrl}`);
+    }
+    if (backgroundLinks?.marketUrl) {
+      lines.push(`    Торговая площадка: ${backgroundLinks.marketUrl}`);
+    }
+  } else {
+    lines.push('  Фон профиля: не выбран (или локальный файл)');
+  }
+
+  if (steamAvatar) {
+    lines.push(`  Аватар Steam: ${steamAvatar.name || 'Выбранный аватар'}`);
+    if (steamAvatar.pointsShopUrl) {
+      lines.push(`    Магазин очков: ${steamAvatar.pointsShopUrl}`);
+    }
+    const avCleanUrl = getCleanExternalUrl(steamAvatar.gifUrl);
+    if (avCleanUrl) {
+      lines.push(`    URL аватара: ${avCleanUrl}`);
+    }
+  } else if (avatarEntry) {
+    lines.push(`  Аватар профиля: см. файл ${avatarEntry.name} в архиве (статичный PNG 184×184 px)`);
+  }
+
+  if (steamAvatarFrame) {
+    lines.push(`  Рамка аватара: ${steamAvatarFrame.name || 'Выбранная рамка'}`);
+    if (steamAvatarFrame.pointsShopUrl) {
+      lines.push(`    Магазин очков: ${steamAvatarFrame.pointsShopUrl}`);
+    }
+    const frCleanUrl = getCleanExternalUrl(steamAvatarFrame.frameUrl);
+    if (frCleanUrl) {
+      lines.push(`    URL рамки: ${frCleanUrl}`);
+    }
+  }
+
+  if (steamProfileMeta) {
+    if (steamProfileMeta.personaName) {
+      lines.push(`  Никнейм: ${steamProfileMeta.personaName}`);
+    }
+    if (typeof steamProfileMeta.level === 'number') {
+      lines.push(`  Уровень профиля: ${steamProfileMeta.level}`);
+    }
+    if (steamProfileMeta.badge?.name) {
+      lines.push(
+        `  Значок: ${steamProfileMeta.badge.name}${steamProfileMeta.badge.xp ? ` (${steamProfileMeta.badge.xp})` : ''}`
+      );
+    }
+    if (steamProfileMeta.summary) {
+      lines.push(`  Описание профиля: ${steamProfileMeta.summary.replace(/\s+/g, ' ').trim()}`);
+    }
+  }
+
+  if (showcaseSections.length > 0) {
+    lines.push('', '  Витрины в макете (в Steam доступно до 6 загружаемых витрин):');
+    showcaseSections.forEach((sc, idx) => {
+      lines.push(
+        `    ${idx + 1}. ${sc.title} — ${MODE_TITLES[sc.mode]}${
+          sc.mode === 'workshop' ? ` (${sc.workshopRows} ряд(а))` : ''
+        }${sc.height > 0 ? `, высота ${sc.height} px` : ''}, файлов: ${sc.files.length}`
+      );
+    });
+  }
+
+  lines.push(
+    '',
+    '  Полезные разделы Steam:',
+    '    • Витрины профиля: https://steamcommunity.com/my/edit/showcases',
+    '    • Фон профиля:     https://steamcommunity.com/my/edit/background',
+    '    • Аватар и рамка:  https://steamcommunity.com/my/edit/avatar',
+    '    • Магазин очков:   https://store.steampowered.com/points/shop',
+    '',
+    '1. СОДЕРЖИМОЕ АРХИВА (ПРОВЕРКА ЛИМИТА STEAM 5 МБ)',
+    '----------------------------------------------------------------'
+  );
+
+  showcaseSections.forEach((sc, sIdx) => {
+    lines.push(`  [Витрина ${sIdx + 1}] ${sc.title} — ${MODE_TITLES[sc.mode]}`);
+    sc.files.forEach((f, i) => lines.push(formatEntryLine(f, i)));
+  });
+
+  if (avatarEntry) {
+    lines.push('  [Аватар профиля — загружается отдельно, НЕ в витрины]');
+    lines.push(formatEntryLine(avatarEntry, 0));
+  }
 
   if (anyOver) {
     lines.push(
@@ -991,136 +1559,117 @@ export function buildSteamUploadReadme(params: {
     );
   }
 
-  if (mode === 'avatar' || files.some((f) => /avatar/i.test(f.name))) {
-    lines.push(
-      '',
-      '  ПРАВИЛО STEAM ДЛЯ АВАТАРА:',
-      '  Steam НЕ позволяет загружать свои анимированные GIF-аватары —',
-      '  ваш макет сохранён как статичный avatar.png (184×184 px).',
-      '  Анимированный аватар можно приобрести только в Магазине очков Steam:',
-      '  https://store.steampowered.com/points/shop/c/avatar'
-    );
-  }
+  lines.push(
+    '',
+    '2. ПОШАГОВАЯ ЗАГРУЗКА И ДОБАВЛЕНИЕ ВИТРИН (ПО ОДНОЙ)',
+    '----------------------------------------------------------------'
+  );
 
-  lines.push('', '2. ПОШАГОВАЯ ЗАГРУЗКА ФАЙЛОВ В STEAM', '----------------------------------------------------------------');
-
-  if (mode === 'avatar') {
-    lines.push(
-      '  1) Откройте в браузере (или клиенте Steam) страницу редактирования аватара:',
-      '     https://steamcommunity.com/my/edit/avatar',
-      `  2) Нажмите кнопку «Загрузить аватар» и выберите файл: ${files[0]?.name ?? 'avatar.png'}`,
-      '  3) Проверьте рамку обрезки (184×184 px) и нажмите «Сохранить» внизу страницы.'
-    );
-  } else if (mode === 'workshop') {
-    lines.push(
-      '  ВАЖНО: все файлы загружаются ЧЕРЕЗ БРАУЗЕР (Chrome, Edge, Vivaldi, Firefox),',
-      '  чтобы была доступна консоль разработчика (F12).',
-      '',
-      '  Страница загрузки иллюстраций (используется для обхода высоты в Мастерской):',
-      '    https://steamcommunity.com/sharedfiles/edititem/767/3/',
-      '',
-      '  Порядок загрузки (СТРОГО ПО ОЧЕРЕДИ — СЛЕВА НАПРАВО, СВЕРХУ ВНИЗ):',
-      ...files.map((f, i) => `    Шаг ${i + 1}: загрузите "${f.name}"`),
-      '',
-      '  Для КАЖДОГО файла выполните следующие действия:',
-      '    a) Откройте ссылку: https://steamcommunity.com/sharedfiles/edititem/767/3/',
-      '    b) Введите название (например, невидимый символ «⠀» или номер 1, 2, 3...).',
-      '    c) Нажмите «Выберите файл» и укажите нужный файл из списка выше.',
-      '    d) Нажмите F12 -> вкладка «Console» (Консоль).',
-      '       (Если браузер попросит подтверждение — введите: allow pasting и нажмите Enter)',
-      '    e) Вставьте следующий код и нажмите Enter:',
-      '       $J(\'[name=consumer_app_id]\').val(480);$J(\'[name=file_type]\').val(0);$J(\'[name=visibility]\').val(0);',
-      '    f) Закройте консоль, поставьте галочку',
-      '       «Я подтверждаю, что являюсь автором...»',
-      '    g) Нажмите «Сохранить и продолжить».',
-      '    h) Повторите пункты a)–g) для всех оставшихся полос витрины.',
-      '',
-      '  Совет: сначала загружайте полосу №1 (левую), затем №2, №3, №4, №5.',
-      '  Если нужно несколько рядов, загружайте сначала 1-й ряд слева направо,',
-      '  затем 2-й и 3-й ряды.'
-    );
+  if (showcaseSections.length === 0) {
+    lines.push('  Витрины в этом архиве отсутствуют — перейдите сразу к разделу аватара и фона.');
   } else {
-    // featured, artwork, triple, adaptive
-    const showcaseLabel =
-      mode === 'featured' || mode === 'adaptive'
+    lines.push(
+      '  Загружайте файлы ЧЕРЕЗ БРАУЗЕР (Chrome, Edge, Vivaldi, Firefox),',
+      '  чтобы была доступна консоль разработчика (F12).',
+      '  Страница загрузки (и для Мастерской, и для Иллюстраций):',
+      '    https://steamcommunity.com/sharedfiles/edititem/767/3/',
+      '  (Если консоль запретит вставку — введите allow pasting и нажмите Enter.)',
+      ''
+    );
+
+    showcaseSections.forEach((sc, sIdx) => {
+      const n = sIdx + 1;
+      const isWorkshop = sc.mode === 'workshop';
+      const consoleCmd = isWorkshop
+        ? "$J('[name=consumer_app_id]').val(480);$J('[name=file_type]').val(0);$J('[name=visibility]').val(0);"
+        : "$J('#image_width').val(1000).attr('id',''),$J('#image_height').val(1).attr('id','');";
+      const showcaseSteamLabel = isWorkshop
+        ? '«Витрина мастерской» (My Workshop Showcase)'
+        : sc.mode === 'featured' || sc.mode === 'adaptive'
         ? '«Избранная иллюстрация» (Featured Artwork)'
         : '«Витрина иллюстраций» (Artwork Showcase)';
 
-    lines.push(
-      '  ВАЖНО: загружайте файлы ЧЕРЕЗ БРАУЗЕР (Chrome, Edge, Vivaldi, Firefox),',
-      '  чтобы была доступна консоль разработчика (F12) для сохранения полной высоты.',
-      '',
-      '  Страница загрузки иллюстрации Steam:',
-      '    https://steamcommunity.com/sharedfiles/edititem/767/3/',
-      '',
-      '  Порядок загрузки файлов:',
-      ...files.map((f, i) => `    ${i + 1}) ${f.name}`),
-      '',
-      '  Для КАЖДОГО файла выполните следующие шаги:',
-      '    a) Перейдите по ссылке: https://steamcommunity.com/sharedfiles/edititem/767/3/',
-      '    b) В поле «Название» введите короткое имя или невидимый символ «⠀».',
-      '    c) Нажмите «Выберите файл» и загрузите файл из списка выше.',
-      '    d) Нажмите клавишу F12 -> перейдите на вкладку «Console» (Консоль).',
-      '       (Если браузер запретит вставку — напишите allow pasting и нажмите Enter)',
-      '    e) Вставьте код для загрузки ПОЛНОЙ ВЫСОТЫ без обрезки и нажмите Enter:',
-      '       $J(\'#image_width\').val(1000).attr(\'id\',\'\'),$J(\'#image_height\').val(1).attr(\'id\',\'\');',
-      '    f) Поставьте галочку «Я подтверждаю, что являюсь автором этой иллюстрации».',
-      '    g) Нажмите синюю кнопку «Сохранить и продолжить».',
-      '    h) Повторите для каждого следующего файла в архиве.'
-    );
-
-    if (mode === 'triple') {
       lines.push(
+        `  --- ВИТРИНА ${n} ИЗ ${showcaseSections.length}: ${sc.title} (${MODE_TITLES[sc.mode]}${
+          isWorkshop ? ` · ${sc.workshopRows} ряд(а)` : ''
+        }) ---`,
+        `  Шаг ${n}.1 — Загрузите ТОЛЬКО файлы этой витрины (${sc.files.length} шт.):`,
+        ...sc.files.map((f, fi) => `    ${fi + 1}) ${f.name}`),
         '',
-        '  ПРИМЕЧАНИЕ ДЛЯ ТРОЙНОЙ ВИТРИНЫ (100 + 414 + 100):',
-        '  1) triple_left.png/.gif   — узкая левая полоса (100 px)',
-        '  2) triple_center.png/.gif — центральная часть (414 px)',
-        '  3) triple_right.png/.gif  — узкая правая полоса (100 px)',
-        '  Убедитесь, что все 3 файла загружены как открытые иллюстрации.'
+        '    Для каждого файла из списка выше:',
+        '      a) Откройте https://steamcommunity.com/sharedfiles/edititem/767/3/',
+        '      b) Введите название (например, невидимый символ «⠀» или номер).',
+        '      c) Выберите файл, нажмите F12 -> Console, вставьте код и нажмите Enter:',
+        `         ${consoleCmd}`,
+        '      d) Поставьте галочку подтверждения авторства и нажмите «Сохранить и продолжить».',
+        '',
+        `  Шаг ${n}.2 — Сразу добавьте витрину №${n} в профиль:`,
+        '      a) Откройте https://steamcommunity.com/my/edit/showcases',
+        `      b) Выберите тип: ${showcaseSteamLabel}.`
       );
-    }
 
-    lines.push(
-      '',
-      `  3. КАК ДОБАВИТЬ ${showcaseLabel.toUpperCase()} В ПРОФИЛЬ`,
-      '  ----------------------------------------------------------------',
-      '  1) Откройте свой профиль Steam -> нажмите «Редактировать профиль».',
-      '  2) В левом меню перейдите в раздел «Витрины»:',
-      '     https://steamcommunity.com/my/edit/showcases',
-      `  3) В выпадающем списке выберите: ${showcaseLabel}.`
-    );
+      if (isWorkshop) {
+        lines.push('      c) Заполните слоты слева направо, сверху вниз:');
+        sc.files.forEach((f, fi) => {
+          lines.push(`         Слот #${fi + 1}: ${f.name}`);
+        });
+      } else if (sc.mode === 'artwork' && sc.files.length >= 2) {
+        lines.push(
+          `      c) Большой левый слот (506 px): ${sc.files[0].name}`,
+          `         Узкий правый слот (100 px):  ${sc.files[1].name}`
+        );
+      } else if (sc.mode === 'triple' && sc.files.length >= 3) {
+        lines.push(
+          `      c) Левый слот (100 px):  ${sc.files[0].name}`,
+          `         Центр (414 px):       ${sc.files[1].name}`,
+          `         Правый слот (100 px): ${sc.files[2].name}`
+        );
+      } else {
+        sc.files.forEach((f, fi) => {
+          lines.push(`      c) Слот #${fi + 1}: ${f.name}`);
+        });
+      }
 
-    if (mode === 'artwork' && files.length >= 2) {
-      lines.push(
-        `  4) В БОЛЬШОЙ левый слот (506 px) выберите файл: ${files[0].name}`,
-        `  5) В УЗКИЙ правый слот (100 px) выберите файл:  ${files[1].name}`
-      );
-    } else if (mode === 'triple' && files.length >= 3) {
-      lines.push(
-        `  4) Левый слот (100 px):  ${files[0].name}`,
-        `  5) Центр (414 px):       ${files[1].name}`,
-        `  6) Правый слот (100 px): ${files[2].name}`
-      );
-    } else if (files.length >= 1) {
-      lines.push(`  4) В центральный слот (630 px) выберите файл: ${files[0].name}`);
-    }
+      lines.push('      d) Прокрутите вниз и нажмите «Сохранить».');
 
-    lines.push('  7) Прокрутите вниз и нажмите «Сохранить» (Save).');
+      if (sIdx < showcaseSections.length - 1) {
+        lines.push(
+          '',
+          `  >>> ПЕРЕДЫШКА: откройте профиль и убедитесь, что витрина №${n} отображается ровно.`,
+          `      Когда будете готовы, переходите к витрине №${n + 1}.`,
+          ''
+        );
+      }
+    });
   }
 
-  if (mode === 'workshop') {
+  if (avatarEntry || steamAvatar || steamAvatarFrame) {
     lines.push(
       '',
-      '  3. КАК ДОБАВИТЬ ВИТРИНУ МАСТЕРСКОЙ В ПРОФИЛЬ',
-      '  ----------------------------------------------------------------',
-      '  1) Откройте свой профиль Steam -> «Редактировать профиль».',
-      '  2) Перейдите в раздел «Витрины»:',
-      '     https://steamcommunity.com/my/edit/showcases',
-      '  3) Выберите витрину «Витрина мастерской» (My Workshop Showcase).',
-      '  4) Заполните слоты СЛЕВА НАПРАВО (5 слотов в ряд):',
-      ...files.map((f, i) => `     Слот #${i + 1}: выберите "${f.name}"`),
-      '  5) Прокрутите вниз и нажмите «Сохранить».'
+      '3. АВАТАР И РАМКА ПРОФИЛЯ (ОТДЕЛЬНО, БЕЗ КОНСОЛИ)',
+      '----------------------------------------------------------------',
+      '  Страница редактирования аватара и рамки:',
+      '    https://steamcommunity.com/my/edit/avatar'
     );
+    if (avatarEntry) {
+      lines.push(
+        `  • Статичный файл в архиве: ${avatarEntry.name} (${avatarEntry.width || 184}×${avatarEntry.height || 184} px)`,
+        '    Загрузите его напрямую через кнопку «Загрузить аватар» — код в консоль НЕ нужен.',
+        '    (Steam не принимает свои анимированные GIF на аватар.)'
+      );
+    }
+    if (steamAvatar?.pointsShopUrl) {
+      lines.push(
+        `  • Аватар из Магазина очков (${steamAvatar.name || 'Steam'}):`,
+        `    ${steamAvatar.pointsShopUrl}`
+      );
+    }
+    if (steamAvatarFrame?.pointsShopUrl) {
+      lines.push(
+        `  • Рамка аватара из Магазина очков (${steamAvatarFrame.name || 'Steam'}):`,
+        `    ${steamAvatarFrame.pointsShopUrl}`
+      );
+    }
   }
 
   lines.push(
@@ -1128,8 +1677,22 @@ export function buildSteamUploadReadme(params: {
     '4. НАСТРОЙКА ФОНА ПРОФИЛЯ (ЧТОБЫ ВСЁ СОВПАЛО ПО ПИКСЕЛЯМ)',
     '----------------------------------------------------------------',
     '  1) Перейдите в раздел «Фон профиля»:',
-    '     https://steamcommunity.com/my/edit/background',
-    '  2) Выберите ТОТ ЖЕ фон Steam, который был выбран в Конструкторе.',
+    '     https://steamcommunity.com/my/edit/background'
+  );
+
+  if (background && background.url) {
+    lines.push(`  2) Выберите фон: ${background.name || 'Фон из конструктора'}`);
+    if (backgroundLinks?.pointsShopUrl) {
+      lines.push(`     Магазин очков:     ${backgroundLinks.pointsShopUrl}`);
+    }
+    if (backgroundLinks?.marketUrl) {
+      lines.push(`     Торговая площадка: ${backgroundLinks.marketUrl}`);
+    }
+  } else {
+    lines.push('  2) Выберите ТОТ ЖЕ фон Steam, который был выбран в Конструкторе.');
+  }
+
+  lines.push(
     '  3) В настройке «Размер фона» выберите «Полный экран» (Full Size),',
     '     НЕ «Исходный размер».',
     '  4) Нажмите «Сохранить» и откройте свой профиль — иллюстрации совпадут с фоном!',
@@ -1139,8 +1702,8 @@ export function buildSteamUploadReadme(params: {
     '  • Нет раздела «Витрины»? В Steam он открывается с 10-го уровня аккаунта.',
     '  • Ошибка «Доступ закрыт» / не видно иллюстрации? В свойствах загруженного',
     '    файла поставьте доступ «Открытый» (Public).',
-    '  • Картинка сжалась или обрезалась? Убедитесь, что вставили код в Console (F12)',
-    '    ДО нажатия «Сохранить и продолжить».',
+    '  • Картинка сжалась или обрезалась? Убедитесь, что вставили код для ЭТОГО',
+    '    типа витрины в Console (F12) ДО нажатия «Сохранить и продолжить».',
     '  • Консоль браузера ругается на вставку? Введите вручную allow pasting и Enter.',
     '  • Прозрачный/битый GIF? Вес файла должен быть строго меньше 5 МБ (5 242 880 байт).',
     '',

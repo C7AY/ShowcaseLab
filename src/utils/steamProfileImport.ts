@@ -23,20 +23,99 @@ export interface ExtractedSteamProfile {
   summary: string | null;
   badge: { name: string; iconUrl: string; xp?: string } | null;
   isPrivate: boolean;
-  avatar: { url: string; isAnimated: boolean } | null;
-  avatarFrame: { url: string; isAnimated: boolean } | null;
+  avatar: {
+    url: string;
+    isAnimated: boolean;
+    appid?: number;
+    defid?: number;
+    name?: string;
+    game?: string;
+    pointsShopUrl?: string;
+  } | null;
+  avatarFrame: {
+    url: string;
+    isAnimated: boolean;
+    appid?: number;
+    defid?: number;
+    name?: string;
+    game?: string;
+    pointsShopUrl?: string;
+  } | null;
   background: {
     url: string;
     previewUrl: string;
     isVideo: boolean;
     appId?: string;
+    appid?: number;
+    defid?: number;
     name: string;
+    game?: string;
+    pointsShopUrl?: string;
   } | null;
   showcases: ExtractedShowcase[];
 }
 
+export interface SteamRewardLookupResult {
+  appid: number | null;
+  item: {
+    appid: number;
+    defid: number;
+    name: string;
+    game: string;
+    pointCost: number;
+    itemClass: number;
+    pointsShopUrl: string;
+  } | null;
+}
+
 export function buildSteamMediaProxyUrl(url: string): string {
   return `/api/steam/media?url=${encodeURIComponent(url)}`;
+}
+
+/**
+ * Unwraps `/api/steam/media?url=...` proxy URLs back to the direct Steam CDN URL.
+ */
+export function unwrapSteamMediaUrl(rawUrl: string): string {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/api/steam/media?')) {
+    try {
+      const parsed = new URL(trimmed, 'https://local.invalid');
+      const inner = parsed.searchParams.get('url');
+      if (inner) return inner.trim();
+    } catch {
+      return trimmed;
+    }
+  }
+  return trimmed;
+}
+
+export async function lookupSteamRewardByMediaUrl(
+  rawUrl: string,
+  type: 'background' | 'frame' | 'avatar'
+): Promise<SteamRewardLookupResult> {
+  const directUrl = unwrapSteamMediaUrl(rawUrl);
+  if (!directUrl || !/\/images\/items\/\d+\//i.test(directUrl)) {
+    return { appid: null, item: null };
+  }
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(
+      `/api/steam/reward-lookup?type=${encodeURIComponent(type)}&url=${encodeURIComponent(directUrl)}`,
+      { signal: controller.signal }
+    );
+    if (!res.ok) return { appid: null, item: null };
+    const json = (await res.json()) as SteamRewardLookupResult;
+    return {
+      appid: typeof json.appid === 'number' ? json.appid : null,
+      item: json.item ?? null,
+    };
+  } catch {
+    return { appid: null, item: null };
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 export async function extractSteamProfile(
@@ -47,7 +126,7 @@ export async function extractSteamProfile(
     return { error: 'Вставьте ссылку на профиль Steam.' };
   }
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 14000);
+  const timer = window.setTimeout(() => controller.abort(), 16000);
   try {
     const res = await fetch(
       `/api/steam/profile?url=${encodeURIComponent(trimmed)}`,

@@ -528,14 +528,23 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
               {/* Exact 3-column Steam profile_header_content grid: auto 1fr 288px */}
               <div className="grid grid-cols-1 gap-5 pt-2.5 text-[13px] text-[#c4c4c4] md:grid-cols-[166px_1fr_288px] md:gap-0">
                 {/* 166x166 playerAvatar.profile_header_size */}
-                <div className="relative mx-auto h-[166px] w-[166px] shrink-0 p-[2px] md:mx-0" style={{ background: statusStyle.borderGrad }}>
+                <div
+                  className={`relative mx-auto h-[166px] w-[166px] shrink-0 md:mx-0 ${
+                    avatarFrameUrl ? 'bg-[#111419]' : 'p-[2px]'
+                  }`}
+                  style={
+                    avatarFrameUrl
+                      ? undefined
+                      : { background: statusStyle.borderGrad }
+                  }
+                >
                   <div className="relative h-full w-full overflow-hidden bg-[#111419]">
                     {builderDraft?.steamAvatar?.gifUrl ? (
                       <img
                         src={builderDraft.steamAvatar.gifUrl}
                         alt={builderDraft.steamAvatar.name || nickname}
                         referrerPolicy="no-referrer"
-                        className="block h-full w-full object-cover"
+                        className="absolute inset-0 block h-full w-full object-cover"
                       />
                     ) : builderDraft &&
                     (builderDraft.avatarEnabled ||
@@ -558,7 +567,7 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
                         src={avatarUrl}
                         alt={nickname}
                         referrerPolicy="no-referrer"
-                        className="block h-full w-full object-cover"
+                        className="absolute inset-0 block h-full w-full object-cover"
                       />
                     ) : bgIsVideo ? (
                       <SyncedVideoCropCanvas

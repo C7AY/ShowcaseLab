@@ -5,7 +5,6 @@ export type PageId =
   | 'gif-workshop'
   | 'gif-compressor'
   | 'tool-avatar'
-  | 'tool-video'
   | 'tool-text'
   | 'preview'
   | 'gallery'

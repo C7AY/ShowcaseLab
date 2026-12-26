@@ -13,7 +13,6 @@ import { GifWorkshopPage } from './pages/GifWorkshopPage';
 import { GuidePage } from './pages/GuidePage';
 import { ProfilePreviewPage } from './pages/ProfilePreviewPage';
 import { TextShowcasePage } from './pages/TextShowcasePage';
-import { VideoShowcasePage } from './pages/VideoShowcasePage';
 import type { PageId } from './types/navigation';
 
 function getPageFromHash(): PageId {
@@ -52,8 +51,6 @@ export default function App() {
         return <GifCompressorPage onNavigate={handleSelectPage} />;
       case 'tool-avatar':
         return <BuilderPage onNavigate={handleSelectPage} />;
-      case 'tool-video':
-        return <VideoShowcasePage />;
       case 'tool-text':
         return <TextShowcasePage />;
       case 'preview':

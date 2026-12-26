@@ -119,6 +119,53 @@ export function LiveDraftShowcase({
     [draft.background.naturalWidth, draft.background.naturalHeight]
   );
 
+  // Fast hardware-accelerated DOM path: bypass JS GIF decoding completely when there are no
+  // canvas effects, frames, glitch, text layers, rotation/flip, or color adjustments.
+  const canUseFastDomRender = useMemo(() => {
+    if (avatarOnly) return false;
+    const gf = activeGroupFlags ?? DEFAULT_GROUP_FLAGS;
+    const gs = activeGlitchSettings ?? { mode: 'off' as const, strength: 0 };
+    const ca = activeCharAnim ?? { mode: 'none' as const };
+    if (!gf.character.visible) return false;
+    if (ca.mode !== 'none') return false;
+    if (gs.mode !== 'off' && gs.strength > 0) return false;
+    if (gf.frame.visible && activeFrameSettings?.assetUrl) return false;
+    if (gf.effects.visible && activeEffectSettings?.assetUrl) return false;
+
+    const visibleLayers = activeLayers.filter((l) => l.visible);
+    if (visibleLayers.length === 0) return false;
+    if (!visibleLayers.every((l) => l.type === 'image')) return false;
+
+    return (visibleLayers as ImageLayer[]).every((im) => {
+      if (im.flipX || Math.abs(im.rotation) > 0.1 || im.opacity < 0.99) return false;
+      if (im.charEffect && im.charEffect !== 'none') return false;
+      if (im.contourEffect && im.contourEffect.mode !== 'none' && im.contourEffect.intensity > 0) {
+        return false;
+      }
+      if (im.brightness !== undefined && Math.abs(im.brightness - 1) > 0.01) return false;
+      if (im.contrast !== undefined && Math.abs(im.contrast - 1) > 0.01) return false;
+      if (im.saturation !== undefined && Math.abs(im.saturation - 1) > 0.01) return false;
+      if (im.hue !== undefined && Math.abs(im.hue) > 0.5) return false;
+      if (
+        (im.cropX && im.cropX > 0.001) ||
+        (im.cropY && im.cropY > 0.001) ||
+        (im.cropW !== undefined && im.cropW < 0.999) ||
+        (im.cropH !== undefined && im.cropH < 0.999)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [
+    avatarOnly,
+    activeGroupFlags,
+    activeGlitchSettings,
+    activeCharAnim,
+    activeFrameSettings?.assetUrl,
+    activeEffectSettings?.assetUrl,
+    activeLayers,
+  ]);
+
   const mediaRef = useRef<{
     bgImg: HTMLImageElement | null;
     bgVideo: HTMLVideoElement | null;
@@ -140,6 +187,7 @@ export function LiveDraftShowcase({
   });
 
   useEffect(() => {
+    if (canUseFastDomRender) return;
     let cancelled = false;
     const prev = mediaRef.current;
     prev.bgVideo?.pause();
@@ -218,9 +266,11 @@ export function LiveDraftShowcase({
     activeEffectSettings?.assetUrl,
     activeEffectSettings?.isVideo,
     activeLayers,
+    canUseFastDomRender,
   ]);
 
   useEffect(() => {
+    if (canUseFastDomRender) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
 
@@ -541,7 +591,57 @@ export function LiveDraftShowcase({
     activeFrameSettings,
     activeEffectSettings,
     activeGlitchSettings,
+    canUseFastDomRender,
   ]);
+
+  if (canUseFastDomRender) {
+    const visibleImgs = activeLayers.filter(
+      (l): l is ImageLayer => l.type === 'image' && l.visible
+    );
+    const w = Math.max(1, bounds.width);
+    const h = Math.max(1, bounds.height);
+
+    return (
+      <div
+        className={`relative overflow-hidden ${className}`}
+        style={{ aspectRatio: `${w} / ${h}` }}
+      >
+        {slots.map((slot) => (
+          <div
+            key={slot.id}
+            style={{
+              left: `${((slot.x - bounds.x) / w) * 100}%`,
+              top: `${((slot.y - bounds.y) / h) * 100}%`,
+              width: `${(slot.width / w) * 100}%`,
+              height: `${(slot.height / h) * 100}%`,
+            }}
+            className="absolute overflow-hidden border border-white/[0.08] bg-[#0b0e14]"
+          />
+        ))}
+        {visibleImgs.map((im) => {
+          const drawW = im.width * Math.abs(im.scaleX);
+          const drawH = im.height * Math.abs(im.scaleY);
+          const leftPct = ((im.x - drawW / 2 - bounds.x) / w) * 100;
+          const topPct = ((im.y - drawH / 2 - bounds.y) / h) * 100;
+          return (
+            <img
+              key={im.id}
+              src={im.src}
+              alt={im.name}
+              referrerPolicy="no-referrer"
+              style={{
+                left: `${leftPct}%`,
+                top: `${topPct}%`,
+                width: `${(drawW / w) * 100}%`,
+                height: `${(drawH / h) * 100}%`,
+              }}
+              className="pointer-events-none absolute block object-fill"
+            />
+          );
+        })}
+      </div>
+    );
+  }
 
   return (
     <div className={className}>

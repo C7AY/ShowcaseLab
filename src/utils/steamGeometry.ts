@@ -25,7 +25,7 @@ export const STEAM_GRID = {
   AVATAR_Y: 34,
   AVATAR_SIZE: 184,
   MIN_HEIGHT: 300,
-  MAX_HEIGHT: 1500,
+  MAX_HEIGHT: 2400,
   DEFAULT_HEIGHT: 820,
 } as const;
 
@@ -34,12 +34,12 @@ export const SHOWCASE_MODES: Array<{
   label: string;
   shortSpec: string;
 }> = [
-  { id: 'featured', label: 'Избранная', shortSpec: '630 px' },
-  { id: 'artwork', label: 'Иллюстрации', shortSpec: '506 + 100' },
-  { id: 'triple', label: 'Тройная', shortSpec: '100 + 414 + 100' },
-  { id: 'workshop', label: 'Мастерская', shortSpec: '5 × 119' },
-  { id: 'adaptive', label: 'Адаптивная', shortSpec: '630 авто' },
-  { id: 'avatar', label: 'Аватар', shortSpec: '184 × 184' },
+  { id: 'featured', label: 'Избранная', shortSpec: 'Featured Artwork · 630 px' },
+  { id: 'artwork', label: 'Иллюстрации', shortSpec: 'Artwork · 506 + 100 px' },
+  { id: 'triple', label: 'Тройная', shortSpec: 'Artwork · 100 + 414 + 100' },
+  { id: 'workshop', label: 'Мастерская', shortSpec: 'My Workshop · 5 × 119 px' },
+  { id: 'adaptive', label: 'Адаптивная', shortSpec: 'Featured Artwork · авто' },
+  { id: 'avatar', label: 'Аватар', shortSpec: 'Avatar · 184 × 184 px' },
 ];
 
 export function computeBgDisplayHeight(

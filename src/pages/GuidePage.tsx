@@ -13,25 +13,49 @@ const CHECKLIST_STORAGE_KEY = 'steamcraft-guide-checklist-v1';
 
 const CONSOLE_COMMANDS = [
   {
-    id: 'artwork',
-    title: 'Для длинных Иллюстраций',
+    id: 'featured',
+    title: 'Избранная / Адаптивная иллюстрация (630 px)',
     pageHint: 'steamcommunity.com/sharedfiles/edititem/767/3/',
-    code: `$J('#image_width').val(1000);$J('#image_height').val(1);`,
-    note: 'Убирает автоматическую обрезку высоты для основной (506 px) и правой (100 px) полос витрины иллюстраций.',
+    code: `$J('#image_width').val(1000).attr('id',''),$J('#image_height').val(1).attr('id','');`,
+    note: 'Для витрины «Избранные иллюстрации» (Featured Artwork Showcase) — убирает обрезку высоты у одного широкого слота 630 px.',
+  },
+  {
+    id: 'artwork',
+    title: 'Витрина иллюстраций / Тройная (506+100 / 100+414+100)',
+    pageHint: 'steamcommunity.com/sharedfiles/edititem/767/3/',
+    code: `$J('#image_width').val(1000).attr('id',''),$J('#image_height').val(1).attr('id','');`,
+    note: 'Подходит для «Витрины иллюстраций» (Artwork Showcase): основной + правый слот (506+100 px) или тройная раскладка (100+414+100 px).',
   },
   {
     id: 'workshop',
-    title: 'Для Витрины Мастерской',
+    title: 'Моя мастерская (5 × 119 px)',
     pageHint: 'steamcommunity.com/sharedfiles/edititem/767/3/',
     code: `$J('[name=consumer_app_id]').val(480);$J('[name=file_type]').val(0);$J('[name=visibility]').val(0);`,
-    note: 'Переключает загрузку в формат предмета Мастерской для всех 5 вертикальных полос (119 px).',
+    note: 'Переключает загрузку в формат предмета Мастерской для всех 5 вертикальных полос (119 px в ряд, от 1 до 3 рядов).',
+  },
+];
+
+const SUPPORTED_SHOWCASES = [
+  {
+    name: 'Избранные иллюстрации (×2)',
+    steamName: 'Featured Artwork Showcase',
+    modes: 'Режимы в Конструкторе: «Избранная» и «Адаптивная»',
+    spec: '1 слот · 630 px',
+    detail: 'Вторая копия витрины покупается в Магазине очков Steam.',
   },
   {
-    id: 'screenshot',
-    title: 'Для Скриншотов',
-    pageHint: 'steamcommunity.com/sharedfiles/edititem/767/3/',
-    code: `$J('#image_width').val(1000);$J('#image_height').val(1);$J('[name=file_type]').val(5);`,
-    note: 'Загружает длинный файл как скриншот без потери пропорций и искажения сетки.',
+    name: 'Витрина иллюстраций (×2)',
+    steamName: 'Artwork Showcase',
+    modes: 'Режимы в Конструкторе: «Иллюстрации» и «Тройная»',
+    spec: '506 + 100 px / 100 + 414 + 100 px',
+    detail: 'Поддерживаются 2 слота или 3 слота (с добавлением второго слота за очки Steam).',
+  },
+  {
+    name: 'Моя мастерская (×2)',
+    steamName: 'My Workshop Showcase',
+    modes: 'Режим в Конструкторе: «Мастерская»',
+    spec: '5 × 119 px (1–3 ряда)',
+    detail: 'Загружайте полосы строго слева направо, сверху вниз. Второй слот доступен за очки Steam.',
   },
 ];
 
@@ -40,7 +64,7 @@ const GUIDE_STEPS = [
     id: 'step-1',
     title: 'Подготовьте файлы в Конструкторе',
     description:
-      'Экспортируйте архив PNG или нарежьте анимацию в GIF Мастерской. Проверьте, что каждый файл весит меньше 5 МБ (при необходимости используйте раздел «Сжатие GIF»).',
+      'Экспортируйте архив PNG/GIF или нарежьте анимацию в «Нарезке медиа». Проверьте, что каждый файл весит меньше 5 МБ (при необходимости откройте «Сжатие GIF»).',
     diagram: (
       <svg viewBox="0 0 280 96" className="w-full h-24 rounded-lg bg-[#0b0e14] border border-white/[0.06]" aria-hidden="true">
         <rect x="20" y="16" width="128" height="64" rx="4" fill="#151922" stroke="#66c0f4" strokeWidth="1.5" strokeDasharray="4 3" />
@@ -56,7 +80,7 @@ const GUIDE_STEPS = [
     id: 'step-2',
     title: 'Откройте Steam в браузере и перейдите на страницу загрузки',
     description:
-      'Авторизуйтесь на steamcommunity.com в Chrome, Edge или Firefox (в клиенте Steam нет удобной консоли DevTools). Затем откройте страницу загрузки иллюстраций.',
+      'Авторизуйтесь на steamcommunity.com в Chrome, Edge, Vivaldi или Firefox (в клиенте Steam нет консоли DevTools). Затем откройте страницу загрузки иллюстраций.',
     diagram: (
       <svg viewBox="0 0 280 96" className="w-full h-24 rounded-lg bg-[#0b0e14] border border-white/[0.06]" aria-hidden="true">
         <rect x="14" y="14" width="252" height="22" rx="4" fill="#151922" stroke="rgba(255,255,255,0.12)" />
@@ -78,7 +102,7 @@ const GUIDE_STEPS = [
         <rect x="14" y="14" width="252" height="68" rx="4" fill="#10141c" stroke="rgba(255,255,255,0.1)" />
         <text x="26" y="32" fill="#9aa5b4" fontSize="9" fontFamily="monospace">DevTools · Console (F12)</text>
         <line x1="14" y1="40" x2="266" y2="40" stroke="rgba(255,255,255,0.08)" />
-        <text x="26" y="59" fill="#66c0f4" fontSize="9.5" fontFamily="monospace">&gt; $J('#image_width').val(1000);</text>
+        <text x="26" y="59" fill="#66c0f4" fontSize="9.5" fontFamily="monospace">&gt; $J('#image_width').val(1000)...</text>
         <text x="26" y="73" fill="#22c55e" fontSize="9" fontFamily="monospace">&lt; Enter — высота разблокирована</text>
       </svg>
     ),
@@ -139,13 +163,13 @@ export function GuidePage() {
         <div className="space-y-1.5">
           <div className="flex items-center gap-2 text-xs text-[#9aa5b4]">
             <BookOpen className="h-4 w-4 text-[#66c0f4]" aria-hidden="true" />
-            <span>Руководство · От 10-го уровня Steam · ~3 минуты</span>
+            <span>Руководство · От 10-го уровня Steam · До 6 витрин в профиле</span>
           </div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-white">
             Инструкция по установке в Steam
           </h1>
           <p className="text-sm text-[#9aa5b4] max-w-2xl">
-            Пошаговый гайд по загрузке длинных иллюстраций, скриншотов и витрины мастерской через консоль разработчика браузера.
+            Пошаговый гайд по загрузке всех 6 поддерживаемых витрин Steam: 2× Избранные иллюстрации, 2× Витрина иллюстраций и 2× Моя мастерская.
           </p>
         </div>
 
@@ -159,6 +183,53 @@ export function GuidePage() {
           <ExternalLink className="h-4 w-4" />
         </a>
       </div>
+
+      {/* Supported 6 uploadable showcases mapping */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-lg font-semibold text-white">
+            Какие 6 витрин можно загрузить в Steam
+          </h2>
+          <a
+            href="https://store.steampowered.com/points/shop/c/showcases"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-xs text-[#66c0f4] hover:text-white"
+          >
+            <span>Дополнительные слоты за очки Steam</span>
+            <ExternalLink className="h-3 w-3" />
+          </a>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+          {SUPPORTED_SHOWCASES.map((item) => (
+            <div
+              key={item.name}
+              className="rounded-xl border border-white/[0.08] bg-[#151922] p-4 space-y-2"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-white">
+                    {item.name}
+                  </h3>
+                  <p className="text-[11px] text-[#66c0f4]">{item.steamName}</p>
+                </div>
+                <span className="shrink-0 rounded-md border border-white/[0.08] bg-[#0b0e14] px-2 py-0.5 font-mono text-[10px] text-[#e2e8f0]">
+                  {item.spec}
+                </span>
+              </div>
+              <p className="text-xs font-medium text-[#e2e8f0]">{item.modes}</p>
+              <p className="text-xs leading-relaxed text-[#9aa5b4]">{item.detail}</p>
+            </div>
+          ))}
+        </div>
+
+        <p className="text-xs text-[#9aa5b4]">
+          Высота витрины: через консоль Steam не ограничивает высоту жёстко в пикселях, однако действует лимит{' '}
+          <span className="font-mono text-white">5.00 МБ</span> на каждый загружаемый файл. Практичный максимум для GIF — около{' '}
+          <span className="font-mono text-white">900–1000 px</span> по высоте (для статичных PNG можно больше).
+        </p>
+      </section>
 
       {/* Quick copyable console commands */}
       <section className="space-y-4">

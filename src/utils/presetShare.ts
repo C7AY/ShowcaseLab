@@ -1,5 +1,6 @@
 import { saveAs } from 'file-saver';
 import JSZip from 'jszip';
+import { buildRepoRawBaseUrl } from '../config/github';
 import { STEAM_BACKGROUNDS } from '../data/backgrounds';
 import type { FramePresetId } from '../data/frames';
 import type {
@@ -66,6 +67,8 @@ export interface GalleryPresetItem {
   title: string;
   author: string;
   sourceUrl?: string;
+  packageUrl?: string;
+  isRepoExample?: boolean;
   previewUrl: string;
   videoUrl?: string;
   tags: string[];
@@ -130,20 +133,82 @@ function guessExtFromMime(mimeType: string, fallbackName: string): string {
   return '.png';
 }
 
-function safeSlug(input: string): string {
+export function slugifyProjectFilename(input: string): string {
   const s = input
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9а-яё_-]+/gi, '-')
     .replace(/^-+|-+$/g, '');
-  return s || 'preset';
+  return s || 'project';
+}
+
+function safeSlug(input: string): string {
+  return slugifyProjectFilename(input);
+}
+
+interface AssetDedupeContext {
+  blobKeys: WeakMap<Blob, string>;
+  hashKeys: Map<string, string>;
+}
+
+async function computeBlobFingerprint(blob: Blob): Promise<string> {
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle) {
+      const buf = await blob.arrayBuffer();
+      const digest = await crypto.subtle.digest('SHA-256', buf);
+      const bytes = new Uint8Array(digest);
+      let hex = '';
+      for (let i = 0; i < 16; i++) {
+        hex += bytes[i].toString(16).padStart(2, '0');
+      }
+      return `${blob.size}-${hex}`;
+    }
+  } catch {
+    /* fallback below */
+  }
+  const head = new Uint8Array(await blob.slice(0, 1024).arrayBuffer());
+  const tail = new Uint8Array(
+    await blob.slice(Math.max(0, blob.size - 1024), blob.size).arrayBuffer()
+  );
+  let sum = 0;
+  for (let i = 0; i < head.length; i++) sum = (sum * 31 + head[i]) >>> 0;
+  for (let i = 0; i < tail.length; i++) sum = (sum * 31 + tail[i]) >>> 0;
+  return `${blob.size}-${blob.type}-${sum.toString(16)}`;
+}
+
+async function storeUniqueAssetBlob(
+  blob: Blob,
+  mimeType: string,
+  name: string,
+  preferredKey: string,
+  zip: JSZip,
+  assetMap: PresetPackageManifest['assetMap'],
+  dedupe: AssetDedupeContext
+): Promise<string> {
+  const cachedByRef = dedupe.blobKeys.get(blob);
+  if (cachedByRef && assetMap[cachedByRef]) return cachedByRef;
+
+  const fp = await computeBlobFingerprint(blob);
+  const cachedByHash = dedupe.hashKeys.get(fp);
+  if (cachedByHash && assetMap[cachedByHash]) {
+    dedupe.blobKeys.set(blob, cachedByHash);
+    return cachedByHash;
+  }
+
+  const path = `assets/${preferredKey}${guessExtFromMime(mimeType, name)}`;
+  zip.file(path, blob);
+  assetMap[preferredKey] = { path, mimeType, name };
+  dedupe.blobKeys.set(blob, preferredKey);
+  dedupe.hashKeys.set(fp, preferredKey);
+  return preferredKey;
 }
 
 async function packLayersForPackage(
   layers: CanvasLayer[],
   zip: JSZip,
   assetMap: PresetPackageManifest['assetMap'],
-  prefix: string
+  prefix: string,
+  dedupe: AssetDedupeContext
 ): Promise<Array<Record<string, unknown>>> {
   const out: Array<Record<string, unknown>> = [];
   for (let i = 0; i < layers.length; i++) {
@@ -154,11 +219,16 @@ async function packLayersForPackage(
     }
     const { localBlob, ...rest } = layer;
     if (localBlob) {
-      const key = `${prefix}-layer-${i}`;
       const mimeType = layer.mimeType || localBlob.type || 'image/png';
-      const path = `assets/${key}${guessExtFromMime(mimeType, layer.name)}`;
-      zip.file(path, localBlob);
-      assetMap[key] = { path, mimeType, name: layer.name };
+      const key = await storeUniqueAssetBlob(
+        localBlob,
+        mimeType,
+        layer.name,
+        `${prefix}-layer-${i}`,
+        zip,
+        assetMap,
+        dedupe
+      );
       out.push({ ...rest, src: '', _assetKey: key, mimeType });
     } else if (/^https?:\/\//i.test(layer.src)) {
       out.push({ ...rest });
@@ -166,11 +236,16 @@ async function packLayersForPackage(
       try {
         const res = await fetch(layer.src);
         const blob = await res.blob();
-        const key = `${prefix}-layer-${i}`;
         const mimeType = layer.mimeType || blob.type || 'image/png';
-        const path = `assets/${key}${guessExtFromMime(mimeType, layer.name)}`;
-        zip.file(path, blob);
-        assetMap[key] = { path, mimeType, name: layer.name };
+        const key = await storeUniqueAssetBlob(
+          blob,
+          mimeType,
+          layer.name,
+          `${prefix}-layer-${i}`,
+          zip,
+          assetMap,
+          dedupe
+        );
         out.push({ ...rest, src: '', _assetKey: key, mimeType });
       } catch {
         // skip unreadable blob
@@ -191,6 +266,10 @@ export async function exportPresetPackageZip(
 ): Promise<{ filename: string; assetCount: number; sizeBytes: number }> {
   const zip = new JSZip();
   const assetMap: PresetPackageManifest['assetMap'] = {};
+  const dedupe: AssetDedupeContext = {
+    blobKeys: new WeakMap(),
+    hashKeys: new Map(),
+  };
 
   const bg: Record<string, unknown> = {
     sourceType: draft.background.sourceType,
@@ -215,42 +294,70 @@ export async function exportPresetPackageZip(
     }
     if (bgBlob) {
       const mimeType = draft.background.mimeType || bgBlob.type || (draft.background.isVideo ? 'video/mp4' : 'image/png');
-      const path = `assets/background${guessExtFromMime(mimeType, draft.background.name)}`;
-      zip.file(path, bgBlob);
-      assetMap.background = { path, mimeType, name: draft.background.name };
+      const key = await storeUniqueAssetBlob(
+        bgBlob,
+        mimeType,
+        draft.background.name,
+        'background',
+        zip,
+        assetMap,
+        dedupe
+      );
       bg.url = '';
-      bg._assetKey = 'background';
+      bg._assetKey = key;
     }
   }
 
-  const primaryLayers = await packLayersForPackage(draft.layers, zip, assetMap, 'primary');
-  const showcases = draft.showcases
-    ? await Promise.all(
-        draft.showcases.map(async (sc, idx) => ({
-          ...sc,
-          scene: {
-            ...sc.scene,
-            layers: await packLayersForPackage(
-              sc.scene.layers,
-              zip,
-              assetMap,
-              `showcase-${idx}`
-            ),
-          },
-        }))
-      )
-    : undefined;
+  // Pack showcases first and reuse their serialized layer arrays for legacy
+  // draft.layers / draft.secondaryScene aliases so files are never duplicated.
+  const showcases =
+    draft.showcases && draft.showcases.length > 0
+      ? await Promise.all(
+          draft.showcases.map(async (sc, idx) => ({
+            ...sc,
+            scene: {
+              ...sc.scene,
+              layers: await packLayersForPackage(
+                sc.scene.layers,
+                zip,
+                assetMap,
+                `showcase-${idx}`,
+                dedupe
+              ),
+            },
+          }))
+        )
+      : undefined;
 
-  const secondaryScene = draft.secondaryScene
-    ? {
-        ...draft.secondaryScene,
-        layers: await packLayersForPackage(draft.secondaryScene.layers, zip, assetMap, 'secondary'),
-      }
-    : undefined;
+  const primaryLayers = showcases
+    ? showcases[0].scene.layers
+    : await packLayersForPackage(draft.layers, zip, assetMap, 'primary', dedupe);
+
+  const secondaryScene = showcases
+    ? showcases[1]?.scene
+    : draft.secondaryScene
+      ? {
+          ...draft.secondaryScene,
+          layers: await packLayersForPackage(
+            draft.secondaryScene.layers,
+            zip,
+            assetMap,
+            'secondary',
+            dedupe
+          ),
+        }
+      : undefined;
+
   const avatarScene = draft.avatarScene
     ? {
         ...draft.avatarScene,
-        layers: await packLayersForPackage(draft.avatarScene.layers, zip, assetMap, 'avatar'),
+        layers: await packLayersForPackage(
+          draft.avatarScene.layers,
+          zip,
+          assetMap,
+          'avatar',
+          dedupe
+        ),
       }
     : undefined;
 
@@ -291,18 +398,18 @@ export async function exportPresetPackageZip(
 
   zip.file('preset.json', JSON.stringify(manifest, null, 2));
   const readme = [
-    `ShowCaseLab — Пакет пресета «${cleanTitle}»`,
+    `ShowCaseLab — Проект «${cleanTitle}»`,
     `Автор: ${manifest.author}`,
-    `Дата экспорта: ${manifest.exportedAt}`,
+    `Дата сохранения: ${manifest.exportedAt}`,
     `Вложенных медиафайлов: ${Object.keys(assetMap).length}`,
     '',
-    'Как импортировать:',
-    'Откройте раздел «Пресеты» в ShowCaseLab и нажмите «Импорт пакета (.zip / .json)».',
+    'Как открыть и продолжить редактирование:',
+    'Перетащите этот .zip файл прямо в «Конструктор» или в раздел «Примеры работ» в ShowCaseLab.',
   ].join('\r\n');
   zip.file('README.txt', readme);
 
   const blob = await zip.generateAsync({ type: 'blob' });
-  const filename = `${safeSlug(cleanTitle)}.showcaselab.zip`;
+  const filename = `${safeSlug(cleanTitle)}.zip`;
   saveAs(blob, filename);
   return { filename, assetCount: Object.keys(assetMap).length, sizeBytes: blob.size };
 }
@@ -311,7 +418,8 @@ async function restoreLayersFromPackage(
   rawLayers: unknown,
   zip: JSZip | null,
   assetMap: PresetPackageManifest['assetMap'],
-  createdObjectUrls: string[]
+  createdObjectUrls: string[],
+  assetCache?: Map<string, { blob: Blob; url: string }>
 ): Promise<CanvasLayer[]> {
   if (!Array.isArray(rawLayers)) return [];
   const restored: CanvasLayer[] = [];
@@ -328,12 +436,24 @@ async function restoreLayersFromPackage(
 
     if (assetKey && zip && assetMap[assetKey]) {
       const meta = assetMap[assetKey];
+      const cached = assetCache?.get(assetKey);
+      if (cached) {
+        restored.push({
+          ...(clean as unknown as CanvasLayer),
+          id: `pkg-img-${Date.now()}-${i}`,
+          src: cached.url,
+          localBlob: cached.blob,
+          mimeType: meta.mimeType,
+        } as CanvasLayer);
+        continue;
+      }
       const entry = zip.file(meta.path);
       if (entry) {
         const ab = await entry.async('arraybuffer');
         const blob = new Blob([ab], { type: meta.mimeType });
         const url = URL.createObjectURL(blob);
         createdObjectUrls.push(url);
+        assetCache?.set(assetKey, { blob, url });
         restored.push({
           ...(clean as unknown as CanvasLayer),
           id: `pkg-img-${Date.now()}-${i}`,
@@ -373,6 +493,33 @@ export async function importPresetPackageFile(file: File): Promise<{
     if (rawParsed && rawParsed.format === 'showcaselab-preset-package' && rawParsed.draft && typeof rawParsed.draft === 'object') {
       const manifest = rawParsed as unknown as Partial<PresetPackageManifest>;
       const d = rawParsed.draft as Record<string, unknown>;
+      const restoredShowcases = Array.isArray(d.showcases)
+        ? await Promise.all(
+            (d.showcases as NonNullable<BuilderDraft['showcases']>).map(async (sc) => ({
+              ...sc,
+              scene: {
+                ...sc.scene,
+                layers: await restoreLayersFromPackage(sc.scene?.layers, null, {}, createdObjectUrls),
+              },
+            }))
+          )
+        : undefined;
+      const rawSecondaryScene = d.secondaryScene as BuilderDraft['secondaryScene'];
+      const restoredSecondaryScene =
+        rawSecondaryScene && Array.isArray(rawSecondaryScene.layers)
+          ? {
+              ...rawSecondaryScene,
+              layers: await restoreLayersFromPackage(rawSecondaryScene.layers, null, {}, createdObjectUrls),
+            }
+          : rawSecondaryScene;
+      const rawAvatarScene = d.avatarScene as BuilderDraft['avatarScene'];
+      const restoredAvatarScene =
+        rawAvatarScene && Array.isArray(rawAvatarScene.layers)
+          ? {
+              ...rawAvatarScene,
+              layers: await restoreLayersFromPackage(rawAvatarScene.layers, null, {}, createdObjectUrls),
+            }
+          : rawAvatarScene;
       return {
         name: manifest.name || file.name,
         author: manifest.author || 'Сообщество',
@@ -380,11 +527,26 @@ export async function importPresetPackageFile(file: File): Promise<{
           mode: d.mode as ShowcaseMode | undefined,
           workshopRows: d.workshopRows as WorkshopRows | undefined,
           showcaseHeight: d.showcaseHeight as number | undefined,
+          secondaryShowcase: d.secondaryShowcase as BuilderDraft['secondaryShowcase'],
           background: d.background as BuilderDraft['background'] | undefined,
           layers: await restoreLayersFromPackage(d.layers, null, {}, createdObjectUrls),
           frameId: d.frameId as FramePresetId | undefined,
           frameColor: d.frameColor as string | undefined,
           frameOpacity: d.frameOpacity as number | undefined,
+          layerOrder: d.layerOrder as BuilderDraft['layerOrder'],
+          groupFlags: d.groupFlags as BuilderDraft['groupFlags'],
+          bgTransform: d.bgTransform as BuilderDraft['bgTransform'],
+          characterAnim: d.characterAnim as BuilderDraft['characterAnim'],
+          frameSettings: d.frameSettings as BuilderDraft['frameSettings'],
+          effectSettings: d.effectSettings as BuilderDraft['effectSettings'],
+          glitchSettings: d.glitchSettings as BuilderDraft['glitchSettings'],
+          showcases: restoredShowcases,
+          secondaryScene: restoredSecondaryScene,
+          avatarEnabled: d.avatarEnabled as boolean | undefined,
+          avatarScene: restoredAvatarScene,
+          steamAvatar: d.steamAvatar as BuilderDraft['steamAvatar'],
+          steamAvatarFrame: d.steamAvatarFrame as BuilderDraft['steamAvatarFrame'],
+          steamProfileMeta: d.steamProfileMeta as BuilderDraft['steamProfileMeta'],
         },
         createdObjectUrls,
       };
@@ -398,7 +560,7 @@ export async function importPresetPackageFile(file: File): Promise<{
         createdObjectUrls,
       };
     }
-    throw new Error('Файл не похож на пресет ShowCaseLab (.zip или .json).');
+    throw new Error('Файл не похож на проект ShowCaseLab (.zip или .json).');
   }
 
   const zip = await JSZip.loadAsync(file);
@@ -438,13 +600,14 @@ export async function importPresetPackageFile(file: File): Promise<{
     }
   }
 
-  const primaryLayers = await restoreLayersFromPackage(d.layers, zip, assetMap, createdObjectUrls);
+  const assetCache = new Map<string, { blob: Blob; url: string }>();
+  const primaryLayers = await restoreLayersFromPackage(d.layers, zip, assetMap, createdObjectUrls, assetCache);
 
   let secondaryScene = d.secondaryScene as BuilderDraft['secondaryScene'];
   if (secondaryScene && Array.isArray(secondaryScene.layers)) {
     secondaryScene = {
       ...secondaryScene,
-      layers: await restoreLayersFromPackage(secondaryScene.layers, zip, assetMap, createdObjectUrls),
+      layers: await restoreLayersFromPackage(secondaryScene.layers, zip, assetMap, createdObjectUrls, assetCache),
     };
   }
 
@@ -452,7 +615,7 @@ export async function importPresetPackageFile(file: File): Promise<{
   if (avatarScene && Array.isArray(avatarScene.layers)) {
     avatarScene = {
       ...avatarScene,
-      layers: await restoreLayersFromPackage(avatarScene.layers, zip, assetMap, createdObjectUrls),
+      layers: await restoreLayersFromPackage(avatarScene.layers, zip, assetMap, createdObjectUrls, assetCache),
     };
   }
 
@@ -463,7 +626,7 @@ export async function importPresetPackageFile(file: File): Promise<{
         ...sc,
         scene: {
           ...sc.scene,
-          layers: await restoreLayersFromPackage(sc.scene?.layers, zip, assetMap, createdObjectUrls),
+          layers: await restoreLayersFromPackage(sc.scene?.layers, zip, assetMap, createdObjectUrls, assetCache),
         },
       }))
     );
@@ -499,6 +662,161 @@ export async function importPresetPackageFile(file: File): Promise<{
       steamProfileMeta: d.steamProfileMeta as BuilderDraft['steamProfileMeta'],
     },
   };
+}
+
+/**
+ * Downloads and unpacks a remote example package (.zip or .json) from the GitHub repository.
+ */
+export async function importPresetPackageFromUrl(
+  url: string,
+  fallbackName = 'example.zip'
+): Promise<{
+  name: string;
+  author: string;
+  patch: Partial<BuilderDraft>;
+  createdObjectUrls: string[];
+}> {
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`Не удалось загрузить файл примера (статус ${res.status}).`);
+  }
+  const blob = await res.blob();
+  const cleanName = fallbackName.split('/').pop() || 'example.zip';
+  const isZip = /\.zip(\?|$)/i.test(url) || /zip/i.test(blob.type);
+  const file = new File([blob], cleanName, {
+    type: isZip ? 'application/zip' : 'application/json',
+  });
+  return importPresetPackageFile(file);
+}
+
+interface RepoExampleManifestEntry {
+  id?: string;
+  title?: string;
+  author?: string;
+  mode?: ShowcaseMode;
+  tags?: string[];
+  packageUrl?: string;
+  previewUrl?: string;
+  videoUrl?: string;
+  sourceUrl?: string;
+}
+
+function resolveRepoAssetUrl(rawBase: string, value?: string): string | undefined {
+  if (!value || !value.trim()) return undefined;
+  const trimmed = value.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `${rawBase}${trimmed.replace(/^\/+/, '')}`;
+}
+
+export async function fetchExamplesFromRepo(repo: string): Promise<{
+  items: GalleryPresetItem[];
+  sourceFound: boolean;
+  note: string | null;
+}> {
+  const rawBase = buildRepoRawBaseUrl(repo);
+  const manifestUrl = `${rawBase}index.json?t=${Math.floor(Date.now() / 60000)}`;
+  const res = await fetch(manifestUrl);
+  if (!res.ok) {
+    return {
+      items: [],
+      sourceFound: false,
+      note:
+        res.status === 404
+          ? `В ${repo}/examples/index.json пока нет списка примеров — показаны встроенные шаблоны.`
+          : `GitHub: статус ${res.status} — показаны встроенные шаблоны.`,
+    };
+  }
+
+  const parsed = (await res.json()) as
+    | RepoExampleManifestEntry[]
+    | { examples?: RepoExampleManifestEntry[] };
+  const list = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed?.examples)
+      ? parsed.examples
+      : [];
+
+  const items: GalleryPresetItem[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const entry = list[i];
+    if (!entry || typeof entry !== 'object') continue;
+    const title = String(entry.title || `Пример ${i + 1}`).trim();
+    const mode: ShowcaseMode =
+      entry.mode === 'featured' ||
+      entry.mode === 'artwork' ||
+      entry.mode === 'triple' ||
+      entry.mode === 'workshop' ||
+      entry.mode === 'adaptive'
+        ? entry.mode
+        : 'artwork';
+    const packageUrl = resolveRepoAssetUrl(rawBase, entry.packageUrl);
+    const previewUrl =
+      resolveRepoAssetUrl(rawBase, entry.previewUrl) ??
+      STEAM_BACKGROUNDS[i % STEAM_BACKGROUNDS.length].imageUrl;
+    const videoUrl = resolveRepoAssetUrl(rawBase, entry.videoUrl);
+    const tags = Array.isArray(entry.tags)
+      ? entry.tags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+      : [];
+
+    items.push({
+      id: entry.id || `repo-${slugifyProjectFilename(title)}-${i}`,
+      title,
+      author: String(entry.author || repo.split('/')[0] || 'C7AY').trim(),
+      sourceUrl: entry.sourceUrl || packageUrl,
+      packageUrl,
+      isRepoExample: true,
+      previewUrl,
+      videoUrl,
+      tags: tags.length > 0 ? tags : [mode],
+      config: {
+        version: 1,
+        name: title,
+        mode,
+        workshopRows: 1,
+        showcaseHeight: 820,
+        background: {
+          sourceType: 'db',
+          dbId: STEAM_BACKGROUNDS[0].id,
+          url: STEAM_BACKGROUNDS[0].imageUrl,
+          name: title,
+          isVideo: Boolean(videoUrl),
+        },
+        frameId: 'none',
+        frameColor: '#66c0f4',
+        frameOpacity: 1,
+        layers: [],
+      },
+    });
+  }
+
+  return {
+    items,
+    sourceFound: true,
+    note:
+      items.length > 0
+        ? `Примеры из ${repo}/examples: ${items.length}`
+        : `Файл ${repo}/examples/index.json пуст — добавьте туда свои .zip макеты.`,
+  };
+}
+
+export function buildExampleIndexEntrySnippet(meta: {
+  title: string;
+  author: string;
+  mode: ShowcaseMode;
+  filename: string;
+  tags?: string[];
+}): string {
+  const slug = slugifyProjectFilename(meta.title);
+  const entry = {
+    id: slug,
+    title: meta.title.trim() || 'Пример витрины',
+    author: meta.author.trim() || 'C7AY',
+    mode: meta.mode,
+    tags: meta.tags && meta.tags.length > 0 ? meta.tags : ['Шаблоны Builder'],
+    packageUrl: meta.filename,
+    previewUrl: `previews/${slug}.jpg`,
+  };
+  return JSON.stringify(entry, null, 2);
 }
 
 export function serializeDraftToPreset(

@@ -1,4 +1,6 @@
-export const DEFAULT_GITHUB_REPO = 'showcaselab-studio/showcaselab-presets';
+export const DEFAULT_GITHUB_REPO = 'C7AY/ShowcaseLab';
+export const DEFAULT_GITHUB_BRANCH = 'main';
+export const EXAMPLES_DIR = 'examples';
 const STORAGE_KEY = 'showcaselab-github-repo';
 const LEGACY_STORAGE_KEY = 'steamcraft-github-repo';
 
@@ -8,7 +10,8 @@ export function getConfiguredGithubRepo(): string {
     if (
       saved &&
       /^[^/\s]+\/[^/\s]+$/.test(saved) &&
-      saved !== 'steamcraft-studio/steamcraft-presets'
+      saved !== 'steamcraft-studio/steamcraft-presets' &&
+      saved !== 'showcaselab-studio/showcaselab-presets'
     ) {
       return saved;
     }
@@ -26,4 +29,14 @@ export function saveConfiguredGithubRepo(repo: string): void {
   } catch {
     /* ignore storage errors */
   }
+}
+
+export function buildRepoRawBaseUrl(repo: string, branch = DEFAULT_GITHUB_BRANCH): string {
+  const cleaned = repo.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\/+$/, '') || DEFAULT_GITHUB_REPO;
+  return `https://raw.githubusercontent.com/${cleaned}/${branch}/${EXAMPLES_DIR}/`;
+}
+
+export function buildRepoExamplesTreeUrl(repo: string, branch = DEFAULT_GITHUB_BRANCH): string {
+  const cleaned = repo.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\/+$/, '') || DEFAULT_GITHUB_REPO;
+  return `https://github.com/${cleaned}/tree/${branch}/${EXAMPLES_DIR}`;
 }

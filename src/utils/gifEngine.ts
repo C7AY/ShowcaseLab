@@ -37,7 +37,16 @@ export interface SlicedSlotResult {
   url: string;
 }
 
-export interface SliceOptions {
+export type CropFitMode = 'cover' | 'contain';
+
+export interface CropTransformOptions {
+  fitMode?: CropFitMode;
+  cropZoom?: number; // 0.5 - 2.5 (default 1)
+  panX?: number; // -1 - 1 (default 0)
+  panY?: number; // -1 - 1 (default 0)
+}
+
+export interface SliceOptions extends CropTransformOptions {
   sourceType: 'video' | 'gif';
   videoUrl?: string;
   decodedGif?: DecodedGifResult;
@@ -151,7 +160,8 @@ export async function decodeGifFrames(file: Blob): Promise<DecodedGifResult> {
   let totalMs = 0;
   let previousSnapshot: ImageData | null = null;
 
-  for (const frame of rawFrames) {
+  for (let fi = 0; fi < rawFrames.length; fi++) {
+    const frame = rawFrames[fi];
     const { dims, patch, delay, disposalType } = frame;
     if (disposalType === 3) {
       previousSnapshot = compCtx.getImageData(0, 0, width, height);
@@ -176,6 +186,10 @@ export async function decodeGifFrames(file: Blob): Promise<DecodedGifResult> {
     } else if (disposalType === 3 && previousSnapshot) {
       compCtx.putImageData(previousSnapshot, 0, 0);
       previousSnapshot = null;
+    }
+
+    if (fi > 0 && fi % 4 === 0) {
+      await yieldToBrowser();
     }
   }
 
@@ -269,56 +283,37 @@ function loadVideoElement(url: string): Promise<HTMLVideoElement> {
 }
 
 /**
- * Maps a Steam showcase slot coordinate to the source frame draw rect
- * supporting either full 1920px Steam background coordinates or centered cover fit.
+ * Shared placement math for drawing a source image/video frame into showcase bounds
+ * with cover/contain fit, zoom (0.5x - 2.5x), and pan (-1..1).
  */
-function getSourceCropRect(
-  slot: SlotRect,
-  showcaseBounds: { x: number; y: number; width: number; height: number },
+export function computeCropDrawParams(
+  showcaseWidth: number,
+  showcaseHeight: number,
   sourceWidth: number,
   sourceHeight: number,
-  cropMode: 'fit-showcase' | 'steam-1920'
-): { sx: number; sy: number; sw: number; sh: number } {
-  if (cropMode === 'steam-1920') {
-    const bgDisplayH = (sourceHeight / sourceWidth) * 1920;
-    const scaleX = sourceWidth / 1920;
-    const scaleY = sourceHeight / bgDisplayH;
-    return {
-      sx: slot.x * scaleX,
-      sy: slot.y * scaleY,
-      sw: slot.width * scaleX,
-      sh: slot.height * scaleY,
-    };
-  }
+  opts?: CropTransformOptions
+): { dx: number; dy: number; drawW: number; drawH: number } {
+  const safeSW = Math.max(1, sourceWidth);
+  const safeSH = Math.max(1, sourceHeight);
+  const fitMode = opts?.fitMode ?? 'cover';
+  const zoom = Math.max(0.5, Math.min(2.5, opts?.cropZoom ?? 1));
+  const panX = Math.max(-1, Math.min(1, opts?.panX ?? 0));
+  const panY = Math.max(-1, Math.min(1, opts?.panY ?? 0));
 
-  // Fit-showcase mode: cover source image across the full showcase bounds, then extract each slot slice
-  const showcaseRatio = showcaseBounds.width / showcaseBounds.height;
-  const srcRatio = sourceWidth / sourceHeight;
+  const baseScale =
+    fitMode === 'contain'
+      ? Math.min(showcaseWidth / safeSW, showcaseHeight / safeSH)
+      : Math.max(showcaseWidth / safeSW, showcaseHeight / safeSH);
+  const scale = baseScale * zoom;
+  const drawW = safeSW * scale;
+  const drawH = safeSH * scale;
 
-  let cropW = sourceWidth;
-  let cropH = sourceHeight;
-  let cropX = 0;
-  let cropY = 0;
+  const slackX = Math.abs(drawW - showcaseWidth) / 2;
+  const slackY = Math.abs(drawH - showcaseHeight) / 2;
+  const dx = (showcaseWidth - drawW) / 2 - panX * slackX;
+  const dy = (showcaseHeight - drawH) / 2 - panY * slackY;
 
-  if (srcRatio > showcaseRatio) {
-    cropW = sourceHeight * showcaseRatio;
-    cropX = (sourceWidth - cropW) / 2;
-  } else {
-    cropH = sourceWidth / showcaseRatio;
-    cropY = (sourceHeight - cropH) / 2;
-  }
-
-  const relX = (slot.x - showcaseBounds.x) / showcaseBounds.width;
-  const relY = (slot.y - showcaseBounds.y) / showcaseBounds.height;
-  const relW = slot.width / showcaseBounds.width;
-  const relH = slot.height / showcaseBounds.height;
-
-  return {
-    sx: cropX + relX * cropW,
-    sy: cropY + relY * cropH,
-    sw: relW * cropW,
-    sh: relH * cropH,
-  };
+  return { dx, dy, drawW, drawH };
 }
 
 /**
@@ -336,6 +331,10 @@ export async function sliceMediaToGifZip(
     sourceHeight,
     slots,
     cropMode,
+    fitMode = 'cover',
+    cropZoom = 1,
+    panX = 0,
+    panY = 0,
     startSec,
     endSec,
     fps,
@@ -361,6 +360,19 @@ export async function sliceMediaToGifZip(
     height: maxY - minY,
   };
 
+  // Precompute master draw transform so video/GIF/PNG/preview share identical crop geometry
+  const bgDisplayH = (sourceHeight / Math.max(1, sourceWidth)) * 1920;
+  const masterDraw =
+    cropMode === 'steam-1920'
+      ? { dx: 0, dy: 0, drawW: 1920, drawH: bgDisplayH }
+      : computeCropDrawParams(
+          showcaseBounds.width,
+          showcaseBounds.height,
+          sourceWidth,
+          sourceHeight,
+          { fitMode, cropZoom, panX, panY }
+        );
+
   // Pre-create one encoder + canvas per output slot so we only seek the video once per frame!
   const encoders = slots.map((slot) => {
     const canvas = document.createElement('canvas');
@@ -368,18 +380,16 @@ export async function sliceMediaToGifZip(
     canvas.height = Math.round(slot.height);
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) throw new Error('Не удалось инициализировать Canvas для нарезки.');
-    const crop = getSourceCropRect(
-      slot,
-      showcaseBounds,
-      sourceWidth,
-      sourceHeight,
-      cropMode
-    );
+    const offsetX = cropMode === 'steam-1920' ? slot.x : slot.x - showcaseBounds.x;
+    const offsetY = cropMode === 'steam-1920' ? slot.y : slot.y - showcaseBounds.y;
     return {
       slot,
       canvas,
       ctx,
-      crop,
+      destX: masterDraw.dx - offsetX,
+      destY: masterDraw.dy - offsetY,
+      destW: masterDraw.drawW,
+      destH: masterDraw.drawH,
       encoder: GIFEncoder(),
     };
   });
@@ -428,22 +438,12 @@ export async function sliceMediaToGifZip(
       }
 
       for (const item of encoders) {
-        const { ctx, canvas, crop, encoder } = item;
+        const { ctx, canvas, destX, destY, destW, destH, encoder } = item;
         ctx.save();
         ctx.fillStyle = '#0b0e14';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         ctx.filter = cssFilter;
-        ctx.drawImage(
-          srcCanvas,
-          crop.sx,
-          crop.sy,
-          crop.sw,
-          crop.sh,
-          0,
-          0,
-          canvas.width,
-          canvas.height
-        );
+        ctx.drawImage(srcCanvas, destX, destY, destW, destH);
         ctx.restore();
 
         if (contourEffect && contourEffect.mode !== 'none' && contourEffect.intensity > 0) {

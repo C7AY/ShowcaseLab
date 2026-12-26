@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ExternalLink,
+  FileArchive,
   FolderOpen,
+  Loader2,
   Play,
   RefreshCw,
   Search,
@@ -10,14 +12,16 @@ import {
   Upload,
 } from 'lucide-react';
 import {
+  buildRepoExamplesTreeUrl,
   getConfiguredGithubRepo,
   saveConfiguredGithubRepo,
 } from '../config/github';
 import type { PageId } from '../types/navigation';
 import {
   BUILTIN_STARTER_PRESETS,
+  fetchExamplesFromRepo,
   importPresetPackageFile,
-  parsePresetFromGithubIssue,
+  importPresetPackageFromUrl,
   queuePresetForBuilder,
   queuePresetPackageForBuilder,
   type GalleryPresetItem,
@@ -27,7 +31,7 @@ interface GalleryPageProps {
   onNavigate: (pageId: PageId) => void;
 }
 
-const CACHE_PREFIX = 'showcaselab-gallery-cache-';
+const CACHE_PREFIX = 'showcaselab-examples-cache-';
 
 const CATEGORIES = [
   { id: 'all', label: 'Все' },
@@ -72,12 +76,15 @@ function authorInitials(name: string): string {
 
 function PresetShowcaseCard({
   item,
+  openingId,
   onOpen,
 }: {
   item: GalleryPresetItem;
+  openingId: string | null;
   onOpen: (item: GalleryPresetItem) => void;
 }) {
   const [hovered, setHovered] = useState(false);
+  const isOpening = openingId === item.id;
   const isAnimated =
     Boolean(item.videoUrl) ||
     Boolean(item.config.background.isVideo) ||
@@ -88,10 +95,12 @@ function PresetShowcaseCard({
     <article
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
-      onClick={() => onOpen(item)}
+      onClick={() => {
+        if (!openingId) onOpen(item);
+      }}
       className={`group flex flex-col cursor-pointer ${
         isWide ? 'sm:col-span-2 lg:col-span-2' : ''
-      }`}
+      } ${openingId && !isOpening ? 'opacity-65' : ''}`}
     >
       <div
         className={`relative w-full overflow-hidden rounded-xl border border-white/[0.1] bg-[#0b0c10] transition-all duration-200 group-hover:border-white/35 group-hover:shadow-[0_12px_32px_rgba(0,0,0,0.45)] ${
@@ -161,10 +170,18 @@ function PresetShowcaseCard({
           )}
         </div>
 
+        {/* Loading overlay when downloading remote .zip example */}
+        {isOpening && (
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-black/75 backdrop-blur-sm">
+            <Loader2 className="h-6 w-6 animate-spin text-[#66c0f4]" />
+            <span className="text-[11px] font-medium text-white">Загрузка примера...</span>
+          </div>
+        )}
+
         {/* Hover action strip */}
         <div className="pointer-events-none absolute inset-x-2.5 bottom-2.5 flex items-center justify-between opacity-0 transition-opacity duration-200 group-hover:opacity-100">
           <span className="rounded-md bg-white/95 px-2.5 py-1 text-[11px] font-semibold text-[#0d0d0f] shadow">
-            Открыть в конструкторе
+            {item.packageUrl ? 'Открыть проект (.zip)' : 'Открыть в конструкторе'}
           </span>
           {item.sourceUrl && (
             <a
@@ -172,7 +189,7 @@ function PresetShowcaseCard({
               target="_blank"
               rel="noopener noreferrer"
               onClick={(e) => e.stopPropagation()}
-              aria-label="Открыть Issue на GitHub"
+              aria-label="Открыть файл примера на GitHub"
               className="pointer-events-auto flex h-7 w-7 items-center justify-center rounded-md bg-black/80 border border-white/20 text-white hover:bg-black"
             >
               <ExternalLink className="h-3.5 w-3.5" />
@@ -204,6 +221,9 @@ export function GalleryPage({ onNavigate }: GalleryPageProps) {
   const [fetchNote, setFetchNote] = useState<string | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [isImporting, setIsImporting] = useState(false);
+  const [openingId, setOpeningId] = useState<string | null>(null);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const dragDepthRef = useRef(0);
 
   const [category, setCategory] = useState<CategoryId>('all');
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
@@ -211,7 +231,7 @@ export function GalleryPage({ onNavigate }: GalleryPageProps) {
   const [sortBy, setSortBy] = useState<SortId>('newest');
   const [searchQuery, setSearchQuery] = useState('');
 
-  const fetchIssues = async (targetRepo: string, skipCache = false) => {
+  const fetchRepoExamples = async (targetRepo: string, skipCache = false) => {
     setIsLoading(true);
     setFetchNote(null);
 
@@ -223,7 +243,7 @@ export function GalleryPage({ onNavigate }: GalleryPageProps) {
           const parsed = JSON.parse(cached) as { ts: number; data: GalleryPresetItem[] };
           if (Date.now() - parsed.ts < 5 * 60 * 1000 && parsed.data.length > 0) {
             setItems([...parsed.data, ...BUILTIN_STARTER_PRESETS]);
-            setFetchNote(`Кэш GitHub Issues (${parsed.data.length})`);
+            setFetchNote(`Примеры из ${targetRepo}/examples (${parsed.data.length})`);
             setIsLoading(false);
             return;
           }
@@ -234,55 +254,31 @@ export function GalleryPage({ onNavigate }: GalleryPageProps) {
     }
 
     try {
-      const url = `https://api.github.com/repos/${targetRepo}/issues?labels=preset&state=open&per_page=30`;
-      const res = await fetch(url, {
-        headers: { Accept: 'application/vnd.github+json' },
-      });
-
-      if (!res.ok) {
-        throw new Error(
-          res.status === 404
-            ? `Репозиторий ${targetRepo} пока не опубликован — показаны встроенные шаблоны Builder.`
-            : `GitHub API: статус ${res.status} — показаны встроенные шаблоны.`
-        );
-      }
-
-      const raw = await res.json();
-      const parsed: GalleryPresetItem[] = [];
-      if (Array.isArray(raw)) {
-        for (const issue of raw) {
-          const entry = parsePresetFromGithubIssue(issue);
-          if (entry) parsed.push(entry);
+      const result = await fetchExamplesFromRepo(targetRepo);
+      if (result.items.length > 0) {
+        try {
+          localStorage.setItem(
+            cacheKey,
+            JSON.stringify({ ts: Date.now(), data: result.items })
+          );
+        } catch {
+          /* ignore quota error */
         }
-      }
-
-      try {
-        localStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), data: parsed }));
-      } catch {
-        /* ignore quota error */
-      }
-
-      if (parsed.length > 0) {
-        setItems([...parsed, ...BUILTIN_STARTER_PRESETS]);
-        setFetchNote(`Пресеты из GitHub Issues: ${parsed.length}`);
+        setItems([...result.items, ...BUILTIN_STARTER_PRESETS]);
       } else {
         setItems(BUILTIN_STARTER_PRESETS);
-        setFetchNote(`В ${targetRepo} пока нет Issue с меткой "preset" — показаны стартовые шаблоны.`);
       }
-    } catch (err) {
+      setFetchNote(result.note);
+    } catch {
       setItems(BUILTIN_STARTER_PRESETS);
-      setFetchNote(
-        err instanceof Error
-          ? err.message
-          : 'Не удалось связаться с GitHub API — показаны встроенные шаблоны.'
-      );
+      setFetchNote('Не удалось загрузить examples/index.json — показаны встроенные шаблоны.');
     } finally {
       setIsLoading(false);
     }
   };
 
   useEffect(() => {
-    void fetchIssues(repo, false);
+    void fetchRepoExamples(repo, false);
   }, [repo]);
 
   const handleApplyRepo = (e: React.FormEvent) => {
@@ -356,13 +352,69 @@ export function GalleryPage({ onNavigate }: GalleryPageProps) {
     return list;
   }, [items, category, selectedAuthor, selectedTags, searchQuery, sortBy]);
 
-  const handleOpenInBuilder = (item: GalleryPresetItem) => {
+  const handleOpenInBuilder = async (item: GalleryPresetItem) => {
+    if (item.packageUrl) {
+      setImportError(null);
+      setOpeningId(item.id);
+      try {
+        const result = await importPresetPackageFromUrl(item.packageUrl, `${item.title}.zip`);
+        queuePresetPackageForBuilder(result.name, result.patch, result.createdObjectUrls);
+        onNavigate('builder');
+      } catch (err) {
+        setImportError(
+          err instanceof Error
+            ? err.message
+            : 'Не удалось загрузить файл примера из репозитория.'
+        );
+      } finally {
+        setOpeningId(null);
+      }
+      return;
+    }
     queuePresetForBuilder(item.config);
     onNavigate('builder');
   };
 
+  const handleDragEnter = (e: React.DragEvent) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDraggingOver(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDraggingOver(false);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDraggingOver(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      void handleImportPackage(file);
+    }
+  };
+
   return (
-    <div className="flex flex-col gap-5 lg:flex-row lg:items-start">
+    <div
+      className="relative flex flex-col gap-5 lg:flex-row lg:items-start"
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
       <input
         ref={importFileRef}
         type="file"
@@ -375,19 +427,33 @@ export function GalleryPage({ onNavigate }: GalleryPageProps) {
         }}
       />
 
+      {isDraggingOver && (
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-[#090a0d]/80 backdrop-blur-sm p-6">
+          <div className="flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-[#66c0f4] bg-[#141416] px-10 py-8 text-center shadow-2xl">
+            <FileArchive className="h-10 w-10 text-[#66c0f4]" />
+            <p className="font-display text-base font-semibold text-white">
+              Отпустите проект (.zip / .json)
+            </p>
+            <p className="text-xs text-[#a1a1aa]">
+              Откроется в конструкторе со всеми настройками, слоями и медиа
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* LEFT SIDEBAR matching reference */}
       <aside className="w-full lg:w-64 shrink-0 rounded-2xl border border-white/[0.08] bg-[#101114] p-4 space-y-5">
         <div className="space-y-2.5">
           <div className="flex items-center justify-between">
             <h1 className="text-xs font-semibold uppercase tracking-wider text-[#9aa5b4]">
-              Категории
+              Примеры работ
             </h1>
             <span className="font-mono text-[11px] tabular-nums text-[#6f7b8a]">
               {items.length}
             </span>
           </div>
 
-          <nav aria-label="Категории пресетов" className="space-y-1">
+          <nav aria-label="Категории примеров" className="space-y-1">
             {CATEGORIES.map((cat) => {
               const active = category === cat.id;
               return (
@@ -502,26 +568,27 @@ export function GalleryPage({ onNavigate }: GalleryPageProps) {
               disabled={isImporting}
               onClick={() => importFileRef.current?.click()}
               className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-white px-3.5 py-2.5 text-xs font-semibold text-[#0d0d0f] hover:bg-neutral-200 disabled:opacity-60 cursor-pointer whitespace-nowrap"
-              title="Открыть пакет пресета .showcaselab.zip (с файлами) или .json"
+              title="Открыть сохранённый проект (.zip или .json) со всеми слоями и медиа"
             >
               <Upload className="h-3.5 w-3.5" />
-              <span>{isImporting ? 'Импорт...' : 'Импорт пакета'}</span>
+              <span>{isImporting ? 'Открытие...' : 'Открыть .zip'}</span>
             </button>
 
             <a
-              href={`https://github.com/${repo}/issues/new?labels=preset&title=${encodeURIComponent('[Preset] ')}`}
+              href={buildRepoExamplesTreeUrl(repo)}
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#14151a] px-3 py-2.5 text-xs font-medium text-[#e4e4e7] hover:border-white/25 hover:text-white whitespace-nowrap"
+              title="Открыть папку examples/ на GitHub"
             >
-              <span>Опубликовать</span>
+              <span>examples/</span>
               <ExternalLink className="h-3.5 w-3.5" />
             </a>
 
             <button
               type="button"
               onClick={() => setShowRepoSettings((s) => !s)}
-              aria-label="Настройки источника GitHub Issues"
+              aria-label="Настройки источника примеров"
               className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-colors cursor-pointer ${
                 showRepoSettings
                   ? 'border-white bg-white text-[#0d0d0f]'
@@ -532,6 +599,18 @@ export function GalleryPage({ onNavigate }: GalleryPageProps) {
             </button>
           </div>
         </div>
+
+        {/* Compact drag-and-drop strip */}
+        <button
+          type="button"
+          onClick={() => importFileRef.current?.click()}
+          className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-white/[0.12] bg-[#101114]/60 px-4 py-2.5 text-xs text-[#9aa5b4] hover:border-[#66c0f4]/50 hover:text-white transition-colors cursor-pointer"
+        >
+          <FileArchive className="h-4 w-4 shrink-0 text-[#66c0f4]" />
+          <span>
+            Перетащите сюда сохранённый <span className="font-mono text-white">.zip</span> или <span className="font-mono text-white">.json</span> проект, чтобы продолжить редактирование
+          </span>
+        </button>
 
         {/* Tag / Style Filter Chips */}
         <div className="flex flex-wrap items-center gap-2">
@@ -575,13 +654,13 @@ export function GalleryPage({ onNavigate }: GalleryPageProps) {
             className="flex flex-col gap-2 rounded-xl border border-white/[0.09] bg-[#14151a] p-3.5 sm:flex-row sm:items-center"
           >
             <span className="text-xs text-[#9aa5b4] whitespace-nowrap">
-              Репозиторий GitHub Issues:
+              Репозиторий (examples/index.json):
             </span>
             <input
               type="text"
               value={repoInput}
               onChange={(e) => setRepoInput(e.target.value)}
-              placeholder="owner/repo"
+              placeholder="C7AY/ShowcaseLab"
               className="flex-1 rounded-lg border border-white/[0.1] bg-[#0b0c10] px-3 py-1.5 font-mono text-xs text-white focus:border-white/30 focus:outline-none"
             />
             <button
@@ -593,7 +672,7 @@ export function GalleryPage({ onNavigate }: GalleryPageProps) {
             <button
               type="button"
               disabled={isLoading}
-              onClick={() => void fetchIssues(repo, true)}
+              onClick={() => void fetchRepoExamples(repo, true)}
               className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#1e2028] px-3 py-1.5 text-xs font-medium text-white hover:border-white/25 disabled:opacity-50 cursor-pointer shrink-0"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
@@ -615,14 +694,14 @@ export function GalleryPage({ onNavigate }: GalleryPageProps) {
           </p>
         )}
 
-        {/* Presets Grid */}
+        {/* Examples Grid */}
         {filteredItems.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-white/[0.12] bg-[#101114] px-6 py-16 text-center space-y-2">
             <p className="text-sm font-medium text-white">
-              По выбранным фильтрам пресеты не найдены
+              По выбранным фильтрам примеры не найдены
             </p>
             <p className="text-xs text-[#7f8794]">
-              Попробуйте снять часть тегов или импортировать локальный пакет <span className="font-mono">.showcaselab.zip</span>.
+              Попробуйте снять часть тегов или перетащите локальный проект <span className="font-mono">.zip</span>.
             </p>
           </div>
         ) : (
@@ -631,6 +710,7 @@ export function GalleryPage({ onNavigate }: GalleryPageProps) {
               <PresetShowcaseCard
                 key={item.id}
                 item={item}
+                openingId={openingId}
                 onOpen={handleOpenInBuilder}
               />
             ))}

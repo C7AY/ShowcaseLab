@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ExternalLink,
+  FlipHorizontal,
   Frame,
   Info,
   Loader2,
+  RotateCcw,
   Search,
   Sparkles,
+  Trash2,
+  Upload,
   X,
 } from 'lucide-react';
+import type { ImageLayer } from '../../types/builder';
+import { STEAM_GRID } from '../../utils/steamGeometry';
 import {
   searchSteamAvatarFramesLive,
   searchSteamAvatarsLive,
@@ -22,6 +28,11 @@ interface SteamAvatarsSectionProps {
   onClearAvatar: () => void;
   onSelectAvatarFrame?: (frame: SteamAvatarFrameChoice) => void;
   onClearAvatarFrame?: () => void;
+  onUploadCustomAvatar?: (file: File) => void;
+  customAvatarLayer?: ImageLayer | null;
+  onUpdateCustomAvatar?: (patch: Partial<ImageLayer>) => void;
+  onClearCustomAvatar?: () => void;
+  onResetCustomAvatar?: () => void;
 }
 
 type AvatarPickerSubTab = 'avatars' | 'frames';
@@ -33,8 +44,15 @@ export function SteamAvatarsSection({
   onClearAvatar,
   onSelectAvatarFrame,
   onClearAvatarFrame,
+  onUploadCustomAvatar,
+  customAvatarLayer = null,
+  onUpdateCustomAvatar,
+  onClearCustomAvatar,
+  onResetCustomAvatar,
 }: SteamAvatarsSectionProps) {
   const [subTab, setSubTab] = useState<AvatarPickerSubTab>('avatars');
+  const customAvatarInputRef = useRef<HTMLInputElement | null>(null);
+  const [uploadNotice, setUploadNotice] = useState<string | null>(null);
 
   // Avatars state
   const [avatarQuery, setAvatarQuery] = useState('');
@@ -173,34 +191,78 @@ export function SteamAvatarsSection({
     return () => observer.disconnect();
   }, [loadMore, activeCursor]);
 
+  const isShopAvatar = Boolean(
+    selectedAvatar &&
+      (selectedAvatar.appid > 0 ||
+        /store\.steampowered\.com\/points\/shop/i.test(selectedAvatar.pointsShopUrl)) &&
+      selectedAvatar.pointsShopUrl
+  );
+  const isShopFrame = Boolean(
+    selectedAvatarFrame &&
+      (selectedAvatarFrame.appid > 0 ||
+        /store\.steampowered\.com\/points\/shop/i.test(selectedAvatarFrame.pointsShopUrl)) &&
+      selectedAvatarFrame.pointsShopUrl
+  );
+
+  const hasCustomAvatarActive = Boolean(customAvatarLayer && !selectedAvatar);
+  const avatarCenter = {
+    x: STEAM_GRID.AVATAR_X + STEAM_GRID.AVATAR_SIZE / 2,
+    y: STEAM_GRID.AVATAR_Y + STEAM_GRID.AVATAR_SIZE / 2,
+  };
+  const customCoverScale = customAvatarLayer
+    ? Math.max(
+        STEAM_GRID.AVATAR_SIZE / Math.max(1, customAvatarLayer.naturalWidth || STEAM_GRID.AVATAR_SIZE),
+        STEAM_GRID.AVATAR_SIZE / Math.max(1, customAvatarLayer.naturalHeight || STEAM_GRID.AVATAR_SIZE)
+      )
+    : 1;
+  const customScaleMult = customAvatarLayer
+    ? Math.max(0.2, Math.abs(customAvatarLayer.scaleX || customCoverScale) / customCoverScale)
+    : 1;
+  const customOffsetX = customAvatarLayer ? Math.round(customAvatarLayer.x - avatarCenter.x) : 0;
+  const customOffsetY = customAvatarLayer ? Math.round(customAvatarLayer.y - avatarCenter.y) : 0;
+  const customRotation = customAvatarLayer ? Math.round(customAvatarLayer.rotation || 0) : 0;
+  const customFlipX = Boolean(customAvatarLayer?.flipX);
+  const customBrightness = customAvatarLayer?.brightness ?? 1;
+  const customContrast = customAvatarLayer?.contrast ?? 1;
+  const customSaturation = customAvatarLayer?.saturation ?? 1;
+  const customHue = Math.round(customAvatarLayer?.hue ?? 0);
+
   return (
-    <div className="space-y-3">
-      {/* Rule notice: custom avatars in Steam are always static PNG */}
-      <div className="rounded-xl border border-[#66c0f4]/30 bg-[#66c0f4]/10 p-3 text-[11px] leading-relaxed text-[#d7eefc]">
-        <div className="flex items-start gap-2">
-          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#66c0f4]" />
-          <p>
-            Steam не принимает свои GIF-аватары — ваш макет скачается как статичный{' '}
-            <span className="font-mono text-white">avatar.png</span>. Ниже можно выбрать
-            официальный анимированный аватар и рамку за очки Steam.
-          </p>
-        </div>
+    <div className="space-y-3.5">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-white">Настройка аватара</h3>
+        <span className="font-mono text-[10px] text-[#71717a]">184×184 px</span>
       </div>
 
-      {/* Combined preview of currently selected avatar + frame */}
-      {(selectedAvatar || selectedAvatarFrame) && (
-        <div className="flex items-center gap-3 rounded-xl border border-[#a78bfa]/40 bg-[#a78bfa]/10 p-2.5">
-          <div className="relative h-12 w-12 shrink-0">
-            {selectedAvatar ? (
-              <img
-                src={selectedAvatar.gifUrl}
-                alt={selectedAvatar.name}
-                referrerPolicy="no-referrer"
-                className="h-full w-full rounded-lg border border-white/10 object-cover bg-[#0d0d0f]"
-              />
-            ) : (
-              <div className="h-full w-full rounded-lg border border-white/10 bg-[#0d0d0f]" />
-            )}
+      {/* Combined current preview + Avatar & Frame status cards */}
+      <div className="rounded-xl border border-white/[0.08] bg-[#0d0d0f] p-3 space-y-3">
+        <div className="flex items-start gap-3">
+          {/* Live thumbnail with frame */}
+          <div className="relative h-16 w-16 shrink-0">
+            <div className="relative h-full w-full overflow-hidden rounded-lg border border-white/10 bg-[#18181b]">
+              {selectedAvatar ? (
+                <img
+                  src={selectedAvatar.gifUrl}
+                  alt={selectedAvatar.name}
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover"
+                />
+              ) : customAvatarLayer ? (
+                <img
+                  src={customAvatarLayer.src}
+                  alt={customAvatarLayer.name}
+                  className="h-full w-full object-cover"
+                  style={{
+                    transform: `translate(${(customOffsetX / STEAM_GRID.AVATAR_SIZE) * 100}%, ${(customOffsetY / STEAM_GRID.AVATAR_SIZE) * 100}%) scale(${customScaleMult * (customFlipX ? -1 : 1)}, ${customScaleMult}) rotate(${customRotation}deg)`,
+                    filter: `brightness(${customBrightness}) contrast(${customContrast}) saturate(${customSaturation}) hue-rotate(${customHue}deg)`,
+                  }}
+                />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center text-[10px] text-[#71717a]">
+                  Нет
+                </div>
+              )}
+            </div>
             {selectedAvatarFrame && (
               <img
                 src={selectedAvatarFrame.frameUrl}
@@ -211,28 +273,86 @@ export function SteamAvatarsSection({
             )}
           </div>
 
-          <div className="min-w-0 flex-1 space-y-1">
-            {selectedAvatar && (
+          {/* Status for Avatar & Frame */}
+          <div className="min-w-0 flex-1 space-y-2">
+            {/* Avatar status */}
+            <div className="space-y-1">
               <div className="flex items-center justify-between gap-1.5">
-                <span className="truncate text-[11px] font-semibold text-white">
-                  {selectedAvatar.name}
+                <span className="text-[10px] font-medium uppercase tracking-wider text-[#71717a]">
+                  Аватар
                 </span>
-                <button
-                  type="button"
-                  onClick={onClearAvatar}
-                  title="Убрать аватар Steam"
-                  className="rounded p-0.5 text-[#a1a1aa] hover:bg-white/10 hover:text-white cursor-pointer shrink-0"
-                >
-                  <X className="h-3 w-3" />
-                </button>
+                {selectedAvatar ? (
+                  <button
+                    type="button"
+                    onClick={onClearAvatar}
+                    title="Убрать аватар Steam"
+                    className="rounded p-0.5 text-[#a1a1aa] hover:bg-white/10 hover:text-white cursor-pointer shrink-0"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                ) : customAvatarLayer && onClearCustomAvatar ? (
+                  <button
+                    type="button"
+                    onClick={onClearCustomAvatar}
+                    title="Удалить загруженный аватар"
+                    className="rounded p-0.5 text-[#a1a1aa] hover:bg-white/10 hover:text-[#f43f5e] cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                ) : null}
               </div>
-            )}
-            {selectedAvatarFrame && (
+
+              {selectedAvatar ? (
+                <div className="space-y-1">
+                  <p className="truncate text-[11px] font-semibold text-white">
+                    {selectedAvatar.name}
+                  </p>
+                  {isShopAvatar ? (
+                    <a
+                      href={selectedAvatar.pointsShopUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-md bg-[#66c0f4]/15 px-2 py-0.5 text-[10px] font-medium text-[#9bd6f8] hover:bg-[#66c0f4]/25 hover:text-white transition-colors"
+                    >
+                      <span>Купить за очки Steam</span>
+                      <ExternalLink className="h-2.5 w-2.5" />
+                    </a>
+                  ) : (
+                    <p className="text-[10px] leading-snug text-[#a1a1aa]">
+                      Обычный аватар профиля (не за очки)
+                    </p>
+                  )}
+                </div>
+              ) : customAvatarLayer ? (
+                <div className="space-y-0.5">
+                  <p className="truncate text-[11px] font-semibold text-white">
+                    {customAvatarLayer.name}
+                  </p>
+                  <p className="text-[10px] text-[#66c0f4]">
+                    Свой аватар · экспорт в avatar.png
+                  </p>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-[#a1a1aa]">Не установлен</span>
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('avatars')}
+                    className="text-[10px] font-medium text-[#66c0f4] hover:text-white cursor-pointer"
+                  >
+                    Выбрать Steam
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Frame status */}
+            <div className="border-t border-white/[0.06] pt-2 space-y-1">
               <div className="flex items-center justify-between gap-1.5">
-                <span className="truncate text-[10px] text-[#d8b4fe]">
-                  Рамка: {selectedAvatarFrame.name}
+                <span className="text-[10px] font-medium uppercase tracking-wider text-[#71717a]">
+                  Рамка
                 </span>
-                {onClearAvatarFrame && (
+                {selectedAvatarFrame && onClearAvatarFrame && (
                   <button
                     type="button"
                     onClick={onClearAvatarFrame}
@@ -243,30 +363,282 @@ export function SteamAvatarsSection({
                   </button>
                 )}
               </div>
+
+              {selectedAvatarFrame ? (
+                <div className="space-y-1">
+                  <p className="truncate text-[11px] font-medium text-[#e9d5ff]">
+                    {selectedAvatarFrame.name}
+                  </p>
+                  {isShopFrame ? (
+                    <a
+                      href={selectedAvatarFrame.pointsShopUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-md bg-[#a78bfa]/20 px-2 py-0.5 text-[10px] font-medium text-[#ddd6fe] hover:bg-[#a78bfa]/30 hover:text-white transition-colors"
+                    >
+                      <span>Купить за очки Steam</span>
+                      <ExternalLink className="h-2.5 w-2.5" />
+                    </a>
+                  ) : (
+                    <p className="text-[10px] text-[#a1a1aa]">Рамка профиля</p>
+                  )}
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-[#a1a1aa]">Рамка не установлена</span>
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('frames')}
+                    className="text-[10px] font-medium text-[#a78bfa] hover:text-white cursor-pointer"
+                  >
+                    Выбрать рамку
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Upload custom static avatar */}
+      <div className="rounded-xl border border-[#66c0f4]/30 bg-[#66c0f4]/10 p-3 text-[11px] leading-relaxed text-[#d7eefc] space-y-2">
+        <div className="flex items-start gap-2">
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#66c0f4]" />
+          <p>
+            Steam не принимает свои GIF-аватары — свой файл скачается как статичный{' '}
+            <span className="font-mono text-white">avatar.png</span>.
+          </p>
+        </div>
+
+        {onUploadCustomAvatar && (
+          <div className="space-y-1.5">
+            <input
+              ref={customAvatarInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                if (file.type === 'image/gif' || /\.gif$/i.test(file.name)) {
+                  setUploadNotice('Steam не поддерживает загрузку своих GIF-аватаров. Выберите PNG, JPG или WebP.');
+                  return;
+                }
+                setUploadNotice(`Загружен свой аватар: ${file.name}`);
+                onUploadCustomAvatar(file);
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => customAvatarInputRef.current?.click()}
+              className="flex w-full items-center justify-center gap-2 rounded-lg bg-white px-3 py-2 text-[11px] font-semibold text-[#0d0d0f] hover:bg-neutral-200 transition-colors cursor-pointer"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>
+                {hasCustomAvatarActive
+                  ? 'Заменить свой аватар'
+                  : 'Загрузить свой аватар (PNG / JPG / WebP)'}
+              </span>
+            </button>
+            {uploadNotice && (
+              <p className="text-[10px] text-[#a7d8f7]">{uploadNotice}</p>
             )}
-            <div className="flex flex-wrap items-center gap-2 pt-0.5">
-              {selectedAvatar && selectedAvatar.pointsShopUrl && (
-                <a
-                  href={selectedAvatar.pointsShopUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 rounded-md bg-[#66c0f4]/20 px-1.5 py-0.5 text-[10px] font-medium text-[#9bd6f8] hover:bg-[#66c0f4]/30 hover:text-white transition-colors"
+          </div>
+        )}
+      </div>
+
+      {/* Custom avatar transform & color editor */}
+      {hasCustomAvatarActive && customAvatarLayer && onUpdateCustomAvatar && (
+        <div className="rounded-xl border border-white/[0.08] bg-[#1c1c1f] p-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-white">
+              Правка своего аватара
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => onUpdateCustomAvatar({ flipX: !customFlipX })}
+                title="Отразить по горизонтали"
+                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-1 text-[10px] font-medium cursor-pointer transition-colors ${
+                  customFlipX
+                    ? 'border-[#66c0f4] bg-[#66c0f4]/15 text-[#9bd6f8]'
+                    : 'border-white/[0.08] bg-[#0d0d0f] text-[#a1a1aa] hover:text-white'
+                }`}
+              >
+                <FlipHorizontal className="h-3 w-3" />
+              </button>
+              {onResetCustomAvatar && (
+                <button
+                  type="button"
+                  onClick={onResetCustomAvatar}
+                  title="Сбросить настройки аватара"
+                  className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-[#0d0d0f] px-1.5 py-1 text-[10px] font-medium text-[#a1a1aa] hover:text-white cursor-pointer"
                 >
-                  <span>Аватар</span>
-                  <ExternalLink className="h-2.5 w-2.5" />
-                </a>
+                  <RotateCcw className="h-3 w-3" />
+                  <span>Сброс</span>
+                </button>
               )}
-              {selectedAvatarFrame && selectedAvatarFrame.pointsShopUrl && (
-                <a
-                  href={selectedAvatarFrame.pointsShopUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 rounded-md bg-[#a78bfa]/20 px-1.5 py-0.5 text-[10px] font-medium text-[#ddd6fe] hover:bg-[#a78bfa]/30 hover:text-white transition-colors"
-                >
-                  <span>Рамка</span>
-                  <ExternalLink className="h-2.5 w-2.5" />
-                </a>
-              )}
+            </div>
+          </div>
+
+          <div className="space-y-2 text-[11px]">
+            <label className="block space-y-1">
+              <div className="flex items-center justify-between text-[#a1a1aa]">
+                <span>Масштаб</span>
+                <span className="font-mono tabular-nums text-white">
+                  {Math.round(customScaleMult * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0.5}
+                max={2.5}
+                step={0.05}
+                value={customScaleMult}
+                onChange={(e) => {
+                  const mult = Number(e.target.value);
+                  const nextScale = customCoverScale * mult;
+                  onUpdateCustomAvatar({ scaleX: nextScale, scaleY: nextScale });
+                }}
+                className="w-full accent-[#66c0f4]"
+              />
+            </label>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="block space-y-1">
+                <div className="flex items-center justify-between text-[#a1a1aa]">
+                  <span>Сдвиг X</span>
+                  <span className="font-mono tabular-nums text-white">{customOffsetX}</span>
+                </div>
+                <input
+                  type="range"
+                  min={-90}
+                  max={90}
+                  step={1}
+                  value={customOffsetX}
+                  onChange={(e) =>
+                    onUpdateCustomAvatar({ x: avatarCenter.x + Number(e.target.value) })
+                  }
+                  className="w-full accent-[#66c0f4]"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <div className="flex items-center justify-between text-[#a1a1aa]">
+                  <span>Сдвиг Y</span>
+                  <span className="font-mono tabular-nums text-white">{customOffsetY}</span>
+                </div>
+                <input
+                  type="range"
+                  min={-90}
+                  max={90}
+                  step={1}
+                  value={customOffsetY}
+                  onChange={(e) =>
+                    onUpdateCustomAvatar({ y: avatarCenter.y + Number(e.target.value) })
+                  }
+                  className="w-full accent-[#66c0f4]"
+                />
+              </label>
+            </div>
+
+            <label className="block space-y-1">
+              <div className="flex items-center justify-between text-[#a1a1aa]">
+                <span>Поворот</span>
+                <span className="font-mono tabular-nums text-white">{customRotation}°</span>
+              </div>
+              <input
+                type="range"
+                min={-180}
+                max={180}
+                step={1}
+                value={customRotation}
+                onChange={(e) =>
+                  onUpdateCustomAvatar({ rotation: Number(e.target.value) })
+                }
+                className="w-full accent-[#66c0f4]"
+              />
+            </label>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1 border-t border-white/[0.06]">
+              <label className="block space-y-1">
+                <div className="flex items-center justify-between text-[#a1a1aa]">
+                  <span>Яркость</span>
+                  <span className="font-mono tabular-nums text-white">
+                    {Math.round(customBrightness * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.4}
+                  max={1.8}
+                  step={0.05}
+                  value={customBrightness}
+                  onChange={(e) =>
+                    onUpdateCustomAvatar({ brightness: Number(e.target.value) })
+                  }
+                  className="w-full accent-white"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <div className="flex items-center justify-between text-[#a1a1aa]">
+                  <span>Контраст</span>
+                  <span className="font-mono tabular-nums text-white">
+                    {Math.round(customContrast * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.5}
+                  max={2}
+                  step={0.05}
+                  value={customContrast}
+                  onChange={(e) =>
+                    onUpdateCustomAvatar({ contrast: Number(e.target.value) })
+                  }
+                  className="w-full accent-white"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <div className="flex items-center justify-between text-[#a1a1aa]">
+                  <span>Насыщен.</span>
+                  <span className="font-mono tabular-nums text-white">
+                    {Math.round(customSaturation * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={2.2}
+                  step={0.05}
+                  value={customSaturation}
+                  onChange={(e) =>
+                    onUpdateCustomAvatar({ saturation: Number(e.target.value) })
+                  }
+                  className="w-full accent-white"
+                />
+              </label>
+
+              <label className="block space-y-1">
+                <div className="flex items-center justify-between text-[#a1a1aa]">
+                  <span>Оттенок</span>
+                  <span className="font-mono tabular-nums text-white">{customHue}°</span>
+                </div>
+                <input
+                  type="range"
+                  min={-180}
+                  max={180}
+                  step={1}
+                  value={customHue}
+                  onChange={(e) =>
+                    onUpdateCustomAvatar({ hue: Number(e.target.value) })
+                  }
+                  className="w-full accent-white"
+                />
+              </label>
             </div>
           </div>
         </div>

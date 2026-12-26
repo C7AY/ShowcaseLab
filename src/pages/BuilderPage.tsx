@@ -6,12 +6,14 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  ChevronDown,
   CloudCheck,
   Copy,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
+  FileArchive,
   LayoutGrid,
   Maximize2,
   Minimize,
@@ -19,7 +21,7 @@ import {
   Plus,
   RotateCcw,
   Settings,
-  Share2,
+  Upload,
   X,
 } from 'lucide-react';
 import { BuilderCanvas, type CanvasViewMode } from '../components/builder/BuilderCanvas';
@@ -41,6 +43,7 @@ import type {
   ShowcaseFamily,
   ShowcaseInstance,
   ShowcaseMode,
+  SlotRect,
   TextLayer,
   WorkshopRows,
   ZoneSceneState,
@@ -59,6 +62,7 @@ import {
 } from '../types/studio';
 import { LOCAL_SHIMMERS } from '../utils/assetLoader';
 import {
+  buildRepoExamplesTreeUrl,
   getConfiguredGithubRepo,
   saveConfiguredGithubRepo,
 } from '../config/github';
@@ -81,14 +85,17 @@ import {
 import {
   buildSteamMediaProxyUrl,
   fetchSteamMediaAsBlob,
+  lookupSteamRewardByMediaUrl,
+  unwrapSteamMediaUrl,
 } from '../utils/steamProfileImport';
 import {
-  buildGitHubIssueUrl,
+  buildExampleIndexEntrySnippet,
   consumePresetForBuilder,
   consumePresetPackageForBuilder,
   exportPresetPackageZip,
+  importPresetPackageFile,
   presetToBuilderPatch,
-  serializeDraftToPreset,
+  slugifyProjectFilename,
 } from '../utils/presetShare';
 import {
   SHOWCASE_FAMILY_LABELS,
@@ -213,6 +220,55 @@ function createEmptyZoneScene(): ZoneSceneState {
 function clampAnyShowcaseHeight(value: number): number {
   if (!Number.isFinite(value)) return STEAM_GRID.DEFAULT_HEIGHT;
   return Math.max(120, Math.min(STEAM_GRID.MAX_HEIGHT, Math.round(value)));
+}
+
+function extractSteamPointsShopInfo(rawUrl: string): {
+  appid: number;
+  pointsShopUrl: string;
+} {
+  const unwrapped = unwrapSteamMediaUrl(rawUrl);
+  const itemsMatch = unwrapped.match(/\/images\/items\/(\d+)\//i);
+  if (itemsMatch?.[1]) {
+    const appid = Number(itemsMatch[1]);
+    if (Number.isFinite(appid) && appid > 0) {
+      return {
+        appid,
+        pointsShopUrl: `https://store.steampowered.com/points/shop/app/${appid}`,
+      };
+    }
+  }
+  const shopMatch = unwrapped.match(/store\.steampowered\.com\/points\/shop\/app\/(\d+)/i);
+  if (shopMatch?.[1]) {
+    const appid = Number(shopMatch[1]);
+    if (Number.isFinite(appid) && appid > 0) {
+      return {
+        appid,
+        pointsShopUrl: `https://store.steampowered.com/points/shop/app/${appid}`,
+      };
+    }
+  }
+  return { appid: 0, pointsShopUrl: '' };
+}
+
+function isGenericSteamBackgroundName(name: string | undefined): boolean {
+  const trimmed = (name || '').trim();
+  if (!trimmed) return true;
+  return /^(?:фон профиля steam|анимированный фон steam|без названия|steam profile background)/i.test(
+    trimmed
+  );
+}
+
+function buildAccurateSteamBackgroundMarketUrl(
+  name?: string,
+  game?: string
+): string {
+  const cleanName = !isGenericSteamBackgroundName(name) ? (name || '').trim() : '';
+  const query = cleanName || (game || '').trim();
+  const params = new URLSearchParams({ appid: '753' });
+  if (query) {
+    params.set('q', query);
+  }
+  return `https://steamcommunity.com/market/search?${params.toString()}`;
 }
 
 function makeShowcaseId(): string {
@@ -412,10 +468,15 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
   const [showShareModal, setShowShareModal] = useState(false);
   const [showProfileImportModal, setShowProfileImportModal] = useState(false);
   const [shareTitle, setShareTitle] = useState('Мой профиль Steam');
-  const [shareAuthor, setShareAuthor] = useState('ShowCaseLab');
+  const [shareAuthor, setShareAuthor] = useState('C7AY');
   const [shareRepo, setShareRepo] = useState(() => getConfiguredGithubRepo());
   const [shareCopied, setShareCopied] = useState(false);
+  const [showRepoSnippet, setShowRepoSnippet] = useState(false);
   const [isExportingPackage, setIsExportingPackage] = useState(false);
+  const [isImportingProject, setIsImportingProject] = useState(false);
+  const [isDraggingProject, setIsDraggingProject] = useState(false);
+  const projectFileInputRef = useRef<HTMLInputElement | null>(null);
+  const projectDragDepthRef = useRef(0);
 
   const trackObjectUrl = useCallback((url: string) => {
     objectUrlsRef.current.push(url);
@@ -747,7 +808,23 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
       t.id === idToRename ? { ...t, name: trimmed, updatedAt: Date.now() } : t
     );
     setPresetTabs(nextTabs);
+    if (idToRename === activeTabId) {
+      setShareTitle(trimmed);
+    }
     await saveBuilderWorkspaceIndex({ activeTabId, tabs: nextTabs }).catch(() => {});
+  };
+
+  const handleRenameActiveProject = (rawTitle: string) => {
+    setShareTitle(rawTitle);
+    const trimmed = rawTitle.trim().slice(0, 32);
+    if (!trimmed || !activeTabId) return;
+    const current = presetTabs.find((t) => t.id === activeTabId);
+    if (current && current.name === trimmed) return;
+    const nextTabs = presetTabs.map((t) =>
+      t.id === activeTabId ? { ...t, name: trimmed, updatedAt: Date.now() } : t
+    );
+    setPresetTabs(nextTabs);
+    void saveBuilderWorkspaceIndex({ activeTabId, tabs: nextTabs }).catch(() => {});
   };
 
   const stackedSlotsMap = useMemo(
@@ -1034,11 +1111,122 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
     updateShowcaseById,
   ]);
 
+  const getMinSafeShowcaseHeight = useCallback(
+    (sc: ShowcaseInstance, scSlots: SlotRect[]): number => {
+      const visibleImgs = sc.scene.layers.filter(
+        (l): l is ImageLayer => l.type === 'image' && l.visible
+      );
+      if (visibleImgs.length === 0 || scSlots.length === 0) return 120;
+      const bounds = getShowcaseBounds(scSlots);
+      const maxBottomRel = Math.max(
+        ...visibleImgs.map((im) =>
+          Math.round(im.y + (im.height * Math.abs(im.scaleY)) / 2 - bounds.y)
+        )
+      );
+      return Math.max(120, Math.min(STEAM_GRID.MAX_HEIGHT, maxBottomRel));
+    },
+    []
+  );
+
+  const applyShowcaseHeightGuarded = useCallback(
+    (scId: string, desiredHeight: number, notifyOnClamp = false) => {
+      const targetSc = showcases.find((s) => s.id === scId);
+      if (!targetSc) return;
+      const targetSlots = stackedSlotsMap.get(scId) ?? [];
+      const minSafe = getMinSafeShowcaseHeight(targetSc, targetSlots);
+      const rawClamped = clampAnyShowcaseHeight(desiredHeight);
+      const finalH = Math.max(minSafe, rawClamped);
+      updateShowcaseById(scId, (prev) => ({ ...prev, height: finalH }));
+      if (notifyOnClamp && rawClamped < minSafe) {
+        setSaveNotice(`Минимальная высота ограничена изображением (${minSafe} px), чтобы ничего не обрезалось.`);
+      }
+    },
+    [showcases, stackedSlotsMap, getMinSafeShowcaseHeight, updateShowcaseById]
+  );
+
   const handleFitHeightToBg = () => {
     if (activeZone === 'avatar') return;
     const bounds = getShowcaseBounds(activeSlots);
     const target = clampAnyShowcaseHeight(bgDisplayHeight - bounds.y);
-    updateShowcaseById(activeShowcase.id, (prev) => ({ ...prev, height: target }));
+    applyShowcaseHeightGuarded(activeShowcase.id, target, true);
+  };
+
+  const handleFitHeightToImage = () => {
+    if (activeZone === 'avatar') return;
+    const visibleImgs = activeShowcase.scene.layers.filter(
+      (l): l is ImageLayer => l.type === 'image' && l.visible
+    );
+    if (visibleImgs.length === 0) {
+      setSaveNotice('Сначала добавьте изображение в активную витрину.');
+      return;
+    }
+    const bounds = getShowcaseBounds(activeSlots);
+    const minTop = Math.min(
+      ...visibleImgs.map((im) => im.y - (im.height * Math.abs(im.scaleY)) / 2)
+    );
+    const maxBottom = Math.max(
+      ...visibleImgs.map((im) => im.y + (im.height * Math.abs(im.scaleY)) / 2)
+    );
+    const contentHeight = clampAnyShowcaseHeight(Math.round(maxBottom - minTop));
+    const shiftY = bounds.y - minTop;
+
+    updateShowcaseById(activeShowcase.id, (prev) => ({
+      ...prev,
+      height: contentHeight,
+      scene: {
+        ...prev.scene,
+        layers: prev.scene.layers.map((l) => ({
+          ...l,
+          y: Math.round(l.y + shiftY),
+        })),
+      },
+    }));
+    setSaveNotice(`Высота подогнана по изображению: ${contentHeight} px`);
+  };
+
+  const handleUploadCustomAvatar = (file: File) => {
+    const url = URL.createObjectURL(file);
+    trackObjectUrl(url);
+    const img = new window.Image();
+    img.onload = () => {
+      const nw = img.naturalWidth || STEAM_GRID.AVATAR_SIZE;
+      const nh = img.naturalHeight || STEAM_GRID.AVATAR_SIZE;
+      const size = STEAM_GRID.AVATAR_SIZE;
+      const scale = Math.max(size / nw, size / nh);
+      const layer: ImageLayer = {
+        id: `avatar-custom-${Date.now()}`,
+        name: file.name,
+        type: 'image',
+        src: url,
+        x: STEAM_GRID.AVATAR_X + size / 2,
+        y: STEAM_GRID.AVATAR_Y + size / 2,
+        width: nw,
+        height: nh,
+        scaleX: scale,
+        scaleY: scale,
+        rotation: 0,
+        opacity: 1,
+        visible: true,
+        locked: false,
+        flipX: false,
+        naturalWidth: nw,
+        naturalHeight: nh,
+        localBlob: file,
+        mimeType: file.type,
+        isAnimatedGif: false,
+      };
+      setSteamAvatar(null);
+      setAvatarEnabled(true);
+      setAvatarScene((prev) => ({
+        ...prev,
+        layers: [layer],
+      }));
+      setSaveNotice(`Загружен свой аватар: ${file.name} (экспорт в avatar.png)`);
+    };
+    img.onerror = () => {
+      setSaveNotice('Не удалось прочитать изображение аватара. Выберите PNG, JPG или WebP.');
+    };
+    img.src = url;
   };
 
   const handleSelectDbBackground = (
@@ -1115,33 +1303,49 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
 
     if (includeAvatar && profile.avatar) {
       const avUrl = buildSteamMediaProxyUrl(profile.avatar.url);
+      const shopInfo = extractSteamPointsShopInfo(profile.avatar.url);
+      const avAppId = profile.avatar.appid || shopInfo.appid;
+      const avDefId = profile.avatar.defid || 0;
+      const avShopUrl =
+        profile.avatar.pointsShopUrl ||
+        (avAppId && avDefId
+          ? `https://store.steampowered.com/points/shop/app/${avAppId}/reward/${avDefId}`
+          : shopInfo.pointsShopUrl);
       setSteamAvatar({
         id: `profile-avatar-${Date.now()}`,
-        name: `Аватар ${profile.personaName}`,
-        appid: 0,
-        defid: 0,
+        name: profile.avatar.name || `Аватар ${profile.personaName}`,
+        appid: avAppId,
+        defid: avDefId,
         gifUrl: avUrl,
         staticUrl: avUrl,
         pricePoints: 0,
-        pointsShopUrl: profile.profileUrl,
-        game: profile.personaName,
+        pointsShopUrl: avShopUrl,
+        game: profile.avatar.game || profile.personaName,
       });
       setAvatarEnabled(true);
     }
 
     if (includeAvatarFrame && profile.avatarFrame) {
       const frameUrl = buildSteamMediaProxyUrl(profile.avatarFrame.url);
+      const shopInfo = extractSteamPointsShopInfo(profile.avatarFrame.url);
+      const frAppId = profile.avatarFrame.appid || shopInfo.appid;
+      const frDefId = profile.avatarFrame.defid || 0;
+      const frShopUrl =
+        profile.avatarFrame.pointsShopUrl ||
+        (frAppId && frDefId
+          ? `https://store.steampowered.com/points/shop/app/${frAppId}/reward/${frDefId}`
+          : shopInfo.pointsShopUrl);
       setSteamAvatarFrame({
         id: `profile-frame-${Date.now()}`,
-        name: `Рамка ${profile.personaName}`,
-        appid: 0,
-        defid: 0,
+        name: profile.avatarFrame.name || `Рамка ${profile.personaName}`,
+        appid: frAppId,
+        defid: frDefId,
         frameUrl,
         staticUrl: frameUrl,
         isAnimated: profile.avatarFrame.isAnimated,
         pricePoints: 0,
-        pointsShopUrl: profile.profileUrl,
-        game: profile.personaName,
+        pointsShopUrl: frShopUrl,
+        game: profile.avatarFrame.game || profile.personaName,
       });
       setAvatarEnabled(true);
     }
@@ -1212,7 +1416,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
 
         if (loadedItems.length === 0) continue;
 
-        // Pick best showcase height from the primary imported image aspect ratio
+        // Pick best showcase height from the actual natural aspect ratios of imported items
         let desiredHeight: number = STEAM_GRID.DEFAULT_HEIGHT;
         if (sc.mode === 'featured') {
           const first = loadedItems[0];
@@ -1222,10 +1426,23 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
         } else if (sc.mode === 'artwork') {
           const first = loadedItems[0];
           desiredHeight = clampAnyShowcaseHeight(
-            Math.round((first.natH / Math.max(1, first.natW)) * 506)
+            Math.round((first.natH / Math.max(1, first.natW)) * STEAM_GRID.ARTWORK_MAIN_W)
           );
         } else if (sc.mode === 'workshop') {
-          desiredHeight = sc.workshopRows * 119 + Math.max(0, sc.workshopRows - 1) * 8;
+          const ratios = loadedItems
+            .map((it) => it.natH / Math.max(1, it.natW))
+            .filter((r) => Number.isFinite(r) && r > 0)
+            .sort((a, b) => a - b);
+          const medianRatio =
+            ratios.length > 0 ? ratios[Math.floor(ratios.length / 2)] : 1;
+          const rowH = Math.max(
+            60,
+            Math.round(medianRatio * STEAM_GRID.WORKSHOP_COL_W)
+          );
+          desiredHeight = clampAnyShowcaseHeight(
+            sc.workshopRows * rowH +
+              Math.max(0, sc.workshopRows - 1) * STEAM_GRID.WORKSHOP_GAP
+          );
         }
 
         const instance = createShowcaseInstance(sc.mode, {
@@ -1814,7 +2031,66 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
   };
 
   const handleSelectGroupTab = (id: MainLayerGroupId) => {
+    if (activeZone === 'avatar' && id === 'background') {
+      setActiveTab('avatar');
+      return;
+    }
     setActiveTab(id);
+  };
+
+  useEffect(() => {
+    if (activeZone === 'avatar' && activeTab === 'background') {
+      setActiveTab('avatar');
+    } else if (activeZone !== 'avatar' && activeTab === 'avatar') {
+      setActiveTab('background');
+    }
+  }, [activeZone, activeTab]);
+
+  const customAvatarLayer = useMemo(
+    () =>
+      avatarScene.layers.find((l): l is ImageLayer => l.type === 'image') ?? null,
+    [avatarScene.layers]
+  );
+
+  const handleUpdateCustomAvatar = (patch: Partial<ImageLayer>) => {
+    if (!customAvatarLayer) return;
+    setAvatarScene((prev) => ({
+      ...prev,
+      layers: prev.layers.map((l) =>
+        l.id === customAvatarLayer.id && l.type === 'image'
+          ? { ...l, ...patch }
+          : l
+      ),
+    }));
+  };
+
+  const handleClearCustomAvatar = () => {
+    if (!customAvatarLayer) return;
+    setAvatarScene((prev) => ({
+      ...prev,
+      layers: prev.layers.filter((l) => l.id !== customAvatarLayer.id),
+    }));
+  };
+
+  const handleResetCustomAvatar = () => {
+    if (!customAvatarLayer) return;
+    const nw = customAvatarLayer.naturalWidth || STEAM_GRID.AVATAR_SIZE;
+    const nh = customAvatarLayer.naturalHeight || STEAM_GRID.AVATAR_SIZE;
+    const size = STEAM_GRID.AVATAR_SIZE;
+    const coverScale = Math.max(size / nw, size / nh);
+    handleUpdateCustomAvatar({
+      x: STEAM_GRID.AVATAR_X + size / 2,
+      y: STEAM_GRID.AVATAR_Y + size / 2,
+      scaleX: coverScale,
+      scaleY: coverScale,
+      rotation: 0,
+      flipX: false,
+      opacity: 1,
+      brightness: 1,
+      contrast: 1,
+      saturation: 1,
+      hue: 0,
+    });
   };
 
   const handleMoveLayer = (id: string, direction: 'up' | 'down') => {
@@ -1958,7 +2234,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
         }
       });
 
-      if (avatarEnabled || avatarScene.layers.length > 0) {
+      if (avatarEnabled || avatarScene.layers.length > 0 || Boolean(steamAvatar?.gifUrl)) {
         extraZones.push({
           id: 'avatar',
           label: 'Аватар профиля (184×184)',
@@ -1968,13 +2244,95 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
       }
 
       const first = showcases[0];
-      const zipName = `showcaselab-${first.mode}.zip`;
+      const activeTabName =
+        presetTabs.find((t) => t.id === activeTabId)?.name?.trim() || shareTitle.trim();
+      const baseSlug = slugifyProjectFilename(activeTabName || first.mode);
+      const zipName = `${baseSlug}-steam.zip`;
+      const showcasesMeta = showcases.map((sc) => ({
+        id: sc.id,
+        title: sc.title,
+        mode: sc.mode,
+        workshopRows: sc.workshopRows,
+        height: sc.height,
+        slots: stackedSlotsMap.get(sc.id) ?? [],
+      }));
+
+      setExportProgress({ percent: 5, label: 'Уточнение ссылок Steam...' });
+      const bgShopInfo = extractSteamPointsShopInfo(background.url);
+      const avNeedLookup =
+        Boolean(steamAvatar?.gifUrl) &&
+        !(steamAvatar?.pointsShopUrl && /\/reward\/\d+/i.test(steamAvatar.pointsShopUrl)) &&
+        /\/images\/items\/\d+\//i.test(unwrapSteamMediaUrl(steamAvatar?.gifUrl || ''));
+      const frNeedLookup =
+        Boolean(steamAvatarFrame?.frameUrl) &&
+        !(
+          steamAvatarFrame?.pointsShopUrl &&
+          /\/reward\/\d+/i.test(steamAvatarFrame.pointsShopUrl)
+        ) &&
+        /\/images\/items\/\d+\//i.test(unwrapSteamMediaUrl(steamAvatarFrame?.frameUrl || ''));
+      const bgNeedLookup =
+        Boolean(background.url) &&
+        bgShopInfo.appid > 0 &&
+        isGenericSteamBackgroundName(background.name);
+
+      const [bgLookup, avLookup, frLookup] = await Promise.all([
+        bgNeedLookup
+          ? lookupSteamRewardByMediaUrl(background.url, 'background')
+          : Promise.resolve(null),
+        avNeedLookup && steamAvatar
+          ? lookupSteamRewardByMediaUrl(steamAvatar.gifUrl, 'avatar')
+          : Promise.resolve(null),
+        frNeedLookup && steamAvatarFrame
+          ? lookupSteamRewardByMediaUrl(steamAvatarFrame.frameUrl, 'frame')
+          : Promise.resolve(null),
+      ]);
+
+      const resolvedBgAppId = bgLookup?.item?.appid || bgLookup?.appid || bgShopInfo.appid;
+      const resolvedBgName = bgLookup?.item?.name || background.name;
+      const resolvedBackground: BackgroundState =
+        resolvedBgName !== background.name
+          ? { ...background, name: resolvedBgName }
+          : background;
+      const resolvedBgPointsShopUrl = bgLookup?.item?.pointsShopUrl
+        ? bgLookup.item.pointsShopUrl
+        : resolvedBgAppId > 0
+        ? `https://store.steampowered.com/points/shop/app/${resolvedBgAppId}`
+        : '';
+      const resolvedBgMarketUrl = buildAccurateSteamBackgroundMarketUrl(
+        resolvedBgName,
+        bgLookup?.item?.game
+      );
+
+      const resolvedSteamAvatar =
+        steamAvatar && avLookup?.item
+          ? {
+              ...steamAvatar,
+              appid: avLookup.item.appid,
+              defid: avLookup.item.defid,
+              name: avLookup.item.name || steamAvatar.name,
+              game: avLookup.item.game || steamAvatar.game,
+              pointsShopUrl: avLookup.item.pointsShopUrl,
+            }
+          : steamAvatar ?? null;
+
+      const resolvedSteamAvatarFrame =
+        steamAvatarFrame && frLookup?.item
+          ? {
+              ...steamAvatarFrame,
+              appid: frLookup.item.appid,
+              defid: frLookup.item.defid,
+              name: frLookup.item.name || steamAvatarFrame.name,
+              game: frLookup.item.game || steamAvatarFrame.game,
+              pointsShopUrl: frLookup.item.pointsShopUrl,
+            }
+          : steamAvatarFrame ?? null;
+
       const result = await exportStudioToZip({
         slots: primarySlots,
         zipFilename: zipName,
         mode: first.mode,
         workshopRows: first.workshopRows,
-        background,
+        background: resolvedBackground,
         bgTransform,
         layers: first.scene.layers,
         layerOrder: first.scene.layerOrder,
@@ -1984,6 +2342,14 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
         effectSettings: first.scene.effectSettings,
         glitchSettings: first.scene.glitchSettings,
         extraZones,
+        steamAvatar: resolvedSteamAvatar,
+        steamAvatarFrame: resolvedSteamAvatarFrame,
+        steamProfileMeta: steamProfileMeta ?? null,
+        backgroundLinks: {
+          pointsShopUrl: resolvedBgPointsShopUrl,
+          marketUrl: resolvedBgMarketUrl,
+        },
+        showcasesMeta,
         onProgress: (percent, label) => setExportProgress({ percent, label }),
       });
 
@@ -2033,11 +2399,137 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
     setSaveNotice('Текущий макет очищен');
   };
 
+  const handleImportProjectFile = useCallback(
+    async (file: File) => {
+      if (!/\.(zip|json)$/i.test(file.name) && !/(zip|json)/i.test(file.type)) {
+        setStatusResult({
+          type: 'error',
+          text: 'Выберите файл проекта .zip или .json (сохранённый из ShowCaseLab).',
+        });
+        return;
+      }
+      setIsImportingProject(true);
+      try {
+        const result = await importPresetPackageFile(file);
+        objectUrlsRef.current.push(...result.createdObjectUrls);
+        const p = result.patch;
+        const migrated = migrateDraftToShowcases(p);
+
+        // Save current tab before switching if opening in a new tab
+        if (activeTabId && presetTabs.length < MAX_WORKSPACE_TABS) {
+          await saveBuilderTabDraft(activeTabId, buildDraftPayload()).catch(() => {});
+          const newTab = createDefaultTabMeta(result.name.slice(0, 28));
+          const nextTabs = [...presetTabs, newTab];
+          setPresetTabs(nextTabs);
+          setActiveTabId(newTab.id);
+          void saveBuilderWorkspaceIndex({ activeTabId: newTab.id, tabs: nextTabs });
+        }
+
+        setShowcases(migrated);
+        setActiveZone(migrated[0].id);
+        setSelectedLayerId(null);
+        if (p.background) setBackground(p.background);
+        if (p.frameId) setFrameId(p.frameId);
+        if (p.frameColor) setFrameColor(p.frameColor);
+        if (typeof p.frameOpacity === 'number') setFrameOpacity(p.frameOpacity);
+        if (p.bgTransform) setBgTransform(p.bgTransform);
+        if (p.avatarScene) setAvatarScene(p.avatarScene);
+        if (typeof p.avatarEnabled === 'boolean') setAvatarEnabled(p.avatarEnabled);
+        if (p.steamAvatar !== undefined) setSteamAvatar(p.steamAvatar);
+        if (p.steamAvatarFrame !== undefined) setSteamAvatarFrame(p.steamAvatarFrame);
+        if (p.steamProfileMeta !== undefined) setSteamProfileMeta(p.steamProfileMeta);
+
+        setShareTitle(result.name);
+        setShowShareModal(false);
+        setSaveNotice(`Открыт проект: ${result.name}`);
+        setStatusResult({
+          type: 'success',
+          text: `Проект «${result.name}» загружен со всеми настройками и медиафайлами.`,
+        });
+      } catch (err) {
+        setStatusResult({
+          type: 'error',
+          text:
+            err instanceof Error
+              ? err.message
+              : 'Не удалось открыть файл проекта (.zip / .json).',
+        });
+      } finally {
+        setIsImportingProject(false);
+      }
+    },
+    [activeTabId, presetTabs, buildDraftPayload]
+  );
+
+  const handleBuilderDragEnter = (e: React.DragEvent) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    projectDragDepthRef.current += 1;
+    setIsDraggingProject(true);
+  };
+
+  const handleBuilderDragOver = (e: React.DragEvent) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+  };
+
+  const handleBuilderDragLeave = (e: React.DragEvent) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    projectDragDepthRef.current = Math.max(0, projectDragDepthRef.current - 1);
+    if (projectDragDepthRef.current === 0) {
+      setIsDraggingProject(false);
+    }
+  };
+
+  const handleBuilderDrop = (e: React.DragEvent) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    projectDragDepthRef.current = 0;
+    setIsDraggingProject(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file) {
+      void handleImportProjectFile(file);
+    }
+  };
+
   const isExporting = exportProgress !== null;
   const anyOverLimit = statusResult?.files?.some((f) => f.overLimit) ?? false;
 
   return (
-    <div className="space-y-3">
+    <div
+      className="relative space-y-3"
+      onDragEnter={handleBuilderDragEnter}
+      onDragOver={handleBuilderDragOver}
+      onDragLeave={handleBuilderDragLeave}
+      onDrop={handleBuilderDrop}
+    >
+      <input
+        ref={projectFileInputRef}
+        type="file"
+        accept=".zip,.json,application/zip,application/json"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) void handleImportProjectFile(file);
+          e.target.value = '';
+        }}
+      />
+
+      {isDraggingProject && (
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-[#090a0d]/80 backdrop-blur-sm p-6">
+          <div className="flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-[#66c0f4] bg-[#141416] px-10 py-8 text-center shadow-2xl">
+            <FileArchive className="h-10 w-10 text-[#66c0f4]" />
+            <p className="font-display text-base font-semibold text-white">
+              Отпустите файл проекта (.zip / .json)
+            </p>
+            <p className="text-xs text-[#a1a1aa]">
+              Откроется в конструкторе со всеми витринами, слоями, эффектами и медиа
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Portal key Builder actions straight into the main TopBar next to "Превью" */}
       {topbarSlotEl &&
         createPortal(
@@ -2061,24 +2553,19 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
 
             <button
               type="button"
-              onClick={() => setShowShareModal(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#1c1c1f] px-2.5 sm:px-3 py-2 text-xs font-medium text-[#e4e4e7] hover:border-white/25 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="Поделиться пресетом или экспортировать пакет"
-            >
-              <Share2 className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden sm:inline">Поделиться</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={isExporting}
-              onClick={() => void handleExportClick()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 sm:px-3.5 py-2 text-xs font-semibold text-[#0d0d0f] hover:bg-neutral-200 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              title="Скачать нарезанные PNG/GIF архивом .zip"
+              onClick={() => {
+                const currentTabName = presetTabs.find((t) => t.id === activeTabId)?.name?.trim();
+                if (currentTabName) {
+                  setShareTitle(currentTabName);
+                }
+                setShowShareModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white px-3 sm:px-3.5 py-2 text-xs font-semibold text-[#0d0d0f] hover:bg-neutral-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Скачать макет для Steam или сохранить/открыть весь проект (.zip)"
             >
               <Download className="h-3.5 w-3.5 shrink-0" />
               <span>
-                {isExporting ? `${exportProgress.percent}%` : 'Скачать макет'}
+                {isExporting ? `${exportProgress.percent}%` : 'Скачать'}
               </span>
             </button>
           </>,
@@ -2221,6 +2708,11 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
               setAvatarEnabled(true);
             }}
             onClearSteamAvatarFrame={() => setSteamAvatarFrame(null)}
+            onUploadCustomAvatar={handleUploadCustomAvatar}
+            customAvatarLayer={customAvatarLayer}
+            onUpdateCustomAvatar={handleUpdateCustomAvatar}
+            onClearCustomAvatar={handleClearCustomAvatar}
+            onResetCustomAvatar={handleResetCustomAvatar}
             background={background}
             bgTransform={bgTransform}
             bgLocked={activeScene.groupFlags.background.locked}
@@ -2306,10 +2798,11 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                       value={activeShowcase.height}
                       disabled={activeShowcase.mode === 'adaptive'}
                       onChange={(e) =>
-                        updateShowcaseById(activeShowcase.id, (prev) => ({
-                          ...prev,
-                          height: clampAnyShowcaseHeight(Number(e.target.value)),
-                        }))
+                        applyShowcaseHeightGuarded(
+                          activeShowcase.id,
+                          Number(e.target.value),
+                          false
+                        )
                       }
                       className="w-28 sm:w-36 accent-white disabled:opacity-40"
                     />
@@ -2321,10 +2814,11 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                       value={activeShowcase.height}
                       disabled={activeShowcase.mode === 'adaptive'}
                       onChange={(e) =>
-                        updateShowcaseById(activeShowcase.id, (prev) => ({
-                          ...prev,
-                          height: clampAnyShowcaseHeight(Number(e.target.value)),
-                        }))
+                        applyShowcaseHeightGuarded(
+                          activeShowcase.id,
+                          Number(e.target.value),
+                          true
+                        )
                       }
                       className="w-16 rounded-md bg-white px-1.5 py-0.5 text-right font-mono text-xs font-semibold tabular-nums text-[#0d0d0f] disabled:opacity-40"
                     />
@@ -2335,6 +2829,15 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                       className="rounded-lg border border-white/[0.1] bg-[#0d0d0f] px-2.5 py-1 text-[11px] font-medium text-white hover:border-white/30 disabled:opacity-40 cursor-pointer"
                     >
                       Как фон
+                    </button>
+                    <button
+                      type="button"
+                      disabled={activeShowcase.mode === 'adaptive'}
+                      onClick={handleFitHeightToImage}
+                      className="rounded-lg border border-[#66c0f4]/35 bg-[#66c0f4]/10 px-2.5 py-1 text-[11px] font-medium text-[#9bd6f8] hover:bg-[#66c0f4]/20 disabled:opacity-40 cursor-pointer"
+                      title="Обрезать пустую высоту витрины ровно по изображению"
+                    >
+                      По изображению
                     </button>
                   </div>
                 )}
@@ -2445,6 +2948,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                     type="button"
                     onClick={() => {
                       setActiveZone(sc.id);
+                      setActiveTab((prev) => (prev === 'avatar' ? 'background' : prev));
                       setSelectedLayerId(null);
                     }}
                     className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer"
@@ -2544,7 +3048,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                 onClick={() => {
                   setAvatarEnabled(true);
                   setActiveZone('avatar');
-                  setActiveTab('background');
+                  setActiveTab('avatar');
                   setSelectedLayerId(null);
                 }}
                 className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
@@ -2567,7 +3071,10 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                   title="Отключить кастомный аватар"
                   onClick={() => {
                     setAvatarEnabled(false);
-                    if (activeZone === 'avatar') setActiveZone(showcases[0].id);
+                    if (activeZone === 'avatar') {
+                      setActiveZone(showcases[0].id);
+                      setActiveTab('background');
+                    }
                   }}
                   className="px-1 text-[#71717a] hover:text-white cursor-pointer"
                 >
@@ -2787,10 +3294,11 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                     value={activeShowcase.height}
                     disabled={activeShowcase.mode === 'adaptive'}
                     onChange={(e) =>
-                      updateShowcaseById(activeShowcase.id, (prev) => ({
-                        ...prev,
-                        height: clampAnyShowcaseHeight(Number(e.target.value)),
-                      }))
+                      applyShowcaseHeightGuarded(
+                        activeShowcase.id,
+                        Number(e.target.value),
+                        false
+                      )
                     }
                     className="w-[68px] rounded-md border border-white/[0.14] bg-[#18181b] px-2 py-0.5 text-right font-mono text-xs tabular-nums text-white focus:border-[#66c0f4] focus:outline-none disabled:opacity-40"
                   />
@@ -2798,14 +3306,34 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                 </label>
 
                 {activeShowcase.mode !== 'adaptive' && (
-                  <button
-                    type="button"
-                    onClick={handleFitHeightToBg}
-                    className="text-[11px] font-medium text-[#66c0f4] hover:text-white cursor-pointer"
-                    title="Подогнать высоту витрины под низ текущего фона Steam"
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={handleFitHeightToBg}
+                      className="text-[11px] font-medium text-[#66c0f4] hover:text-white cursor-pointer"
+                      title="Подогнать высоту витрины под низ текущего фона Steam"
+                    >
+                      Как фон
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleFitHeightToImage}
+                      className="text-[11px] font-medium text-[#9bd6f8] hover:text-white cursor-pointer"
+                      title="Обрезать пустую высоту витрины ровно по границам изображения"
+                    >
+                      По изображению
+                    </button>
+                  </div>
+                )}
+
+                {activeShowcase.height > 1000 && (
+                  <span
+                    className="inline-flex items-center gap-1 rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-200"
+                    title="В Steam нет жёсткого лимита по высоте через консоль, но есть лимит 5 МБ на один файл — высокие GIF могут не загрузиться."
                   >
-                    Как фон
-                  </button>
+                    <AlertTriangle className="h-3 w-3 shrink-0" />
+                    <span>&gt;1000 px: следите за лимитом 5 МБ</span>
+                  </span>
                 )}
 
                 {activeShowcaseIndex > 0 && (
@@ -2980,10 +3508,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
             }
             onChangeShowcaseHeight={(h) => {
               if (activeZone === 'avatar') return;
-              updateShowcaseById(activeShowcase.id, (prev) => ({
-                ...prev,
-                height: clampAnyShowcaseHeight(h),
-              }));
+              applyShowcaseHeightGuarded(activeShowcase.id, h, false);
             }}
             primaryTitle={activeShowcase.title}
             secondaryShowcaseSlots={[]}
@@ -2991,9 +3516,12 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
             inactiveZones={inactiveZones}
             onSelectZone={(z) => {
               setActiveZone(z);
+              setActiveTab((prev) =>
+                z === 'avatar' ? 'avatar' : prev === 'avatar' ? 'background' : prev
+              );
               setSelectedLayerId(null);
             }}
-            activeTab={activeTab}
+            activeTab={activeTab === 'avatar' ? 'background' : activeTab}
             onChangeEffectSettings={updateActiveEffectSettings}
           />
 
@@ -3077,24 +3605,33 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
         </div>
       </div>
 
-      {/* Share preset via GitHub Issue modal */}
+      {/* Unified Export / Project modal: Steam layout (.zip) OR full editable project (.zip) */}
       {showShareModal && (() => {
         const first = showcases[0];
-        const { config, skippedLocalFiles } = serializeDraftToPreset(
-          {
-            mode: first.mode,
-            workshopRows: first.workshopRows,
-            showcaseHeight: first.height,
-            background,
-            layers: first.scene.layers,
-            frameId,
-            frameColor: first.scene.frameSettings.color,
-            frameOpacity: first.scene.frameSettings.frameOpacity / 100,
-          },
-          shareTitle
-        );
-        const jsonString = JSON.stringify(config, null, 2);
-        const issueUrl = buildGitHubIssueUrl(shareRepo, shareTitle, config);
+        const totalLayers =
+          showcases.reduce((acc, sc) => acc + sc.scene.layers.length, 0) +
+          avatarScene.layers.length;
+        const localMediaCount =
+          (background.sourceType === 'file' ? 1 : 0) +
+          showcases.reduce(
+            (acc, sc) =>
+              acc +
+              sc.scene.layers.filter((l) => l.type === 'image' && (l.localBlob || l.src.startsWith('blob:'))).length,
+            0
+          ) +
+          avatarScene.layers.filter((l) => l.type === 'image' && (l.localBlob || l.src.startsWith('blob:'))).length;
+
+        const baseSlug = slugifyProjectFilename(shareTitle || first.mode);
+        const steamZipName = `${baseSlug}-steam.zip`;
+        const expectedFilename = `${baseSlug}.zip`;
+        const exampleSnippet = buildExampleIndexEntrySnippet({
+          title: shareTitle,
+          author: shareAuthor,
+          mode: first.mode,
+          filename: expectedFilename,
+          tags: ['Шаблоны Builder'],
+        });
+        const repoTreeUrl = buildRepoExamplesTreeUrl(shareRepo);
 
         return (
           <div
@@ -3105,7 +3642,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
             onClick={() => setShowShareModal(false)}
           >
             <div
-              className="w-full max-w-lg rounded-2xl border border-white/[0.12] bg-[#141416] p-6 shadow-2xl space-y-4"
+              className="w-full max-w-xl rounded-2xl border border-white/[0.12] bg-[#141416] p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-start justify-between gap-3">
@@ -3114,11 +3651,10 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                     id="share-preset-title"
                     className="font-display text-base font-semibold text-white"
                   >
-                    Поделиться пресетом через GitHub Issues
+                    Экспорт и проект (.zip)
                   </h2>
                   <p className="text-xs text-[#a1a1aa]">
-                    Откроется предзаполненная форма Issue с меткой{' '}
-                    <span className="font-mono text-white">preset</span>.
+                    Выберите: готовые нарезанные файлы для Steam или полный проект для дальнейшей правки.
                   </p>
                 </div>
                 <button
@@ -3133,11 +3669,12 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="space-y-1 text-xs text-[#a1a1aa]">
-                  <span>Название пресета</span>
+                  <span>Название (синхронно с вкладкой)</span>
                   <input
                     type="text"
                     value={shareTitle}
-                    onChange={(e) => setShareTitle(e.target.value)}
+                    onChange={(e) => handleRenameActiveProject(e.target.value)}
+                    placeholder="Название макета"
                     className="w-full rounded-xl border border-white/[0.1] bg-[#0d0d0f] px-3 py-2 text-xs text-white focus:border-white/30 focus:outline-none"
                   />
                 </label>
@@ -3150,92 +3687,195 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                     className="w-full rounded-xl border border-white/[0.1] bg-[#0d0d0f] px-3 py-2 text-xs text-white focus:border-white/30 focus:outline-none"
                   />
                 </label>
-                <label className="space-y-1 text-xs text-[#a1a1aa] sm:col-span-2">
-                  <span>GitHub-репозиторий (owner/repo)</span>
-                  <input
-                    type="text"
-                    value={shareRepo}
-                    onChange={(e) => {
-                      setShareRepo(e.target.value);
-                      saveConfiguredGithubRepo(e.target.value);
-                    }}
-                    className="w-full rounded-xl border border-white/[0.1] bg-[#0d0d0f] px-3 py-2 font-mono text-xs text-white focus:border-white/30 focus:outline-none"
-                  />
-                </label>
               </div>
 
-              <div className="rounded-xl border border-[#66c0f4]/30 bg-[#66c0f4]/[0.08] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <p className="text-[11px] leading-snug text-[#bae6fd]">
-                  Чтобы передать пресет вместе со всеми локальными картинками, GIF и видео, скачайте пакет <span className="font-mono text-white">.showcaselab.zip</span> и импортируйте его в «Пресетах».
-                </p>
-                <button
-                  type="button"
-                  disabled={isExportingPackage}
-                  onClick={async () => {
-                    setIsExportingPackage(true);
-                    try {
-                      const res = await exportPresetPackageZip(
-                        buildDraftPayload(),
-                        shareTitle,
-                        shareAuthor
-                      );
-                      setSaveNotice(`Скачан пакет ${res.filename} (файлов: ${res.assetCount})`);
-                    } finally {
-                      setIsExportingPackage(false);
-                    }
-                  }}
-                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-[#66c0f4] px-3 py-2 text-xs font-semibold text-[#0d0d0f] hover:bg-[#8fd3fa] disabled:opacity-60 cursor-pointer whitespace-nowrap"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>{isExportingPackage ? 'Упаковка...' : 'Скачать пакет (.zip)'}</span>
-                </button>
+              {/* Two clear choices side by side */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {/* Option 1: Steam layout ready to upload */}
+                <div className="flex flex-col justify-between gap-3 rounded-xl border border-white/[0.12] bg-[#0d0d0f] p-4">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2 text-white">
+                      <Download className="h-4 w-4 text-[#66c0f4] shrink-0" />
+                      <h3 className="text-sm font-semibold">Макет для Steam</h3>
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-[#a1a1aa]">
+                      Готовые нарезанные PNG/GIF, <span className="font-mono text-[#d4d4d8]">avatar.png</span> и инструкция для загрузки в профиль Steam.
+                    </p>
+                    <p className="font-mono text-[10px] text-[#71717a] truncate" title={steamZipName}>
+                      {steamZipName}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isExporting}
+                    onClick={() => void handleExportClick()}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-full bg-white px-4 py-2.5 text-xs font-semibold text-[#0d0d0f] hover:bg-neutral-200 disabled:opacity-60 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>{isExporting ? `Сборка ${exportProgress.percent}%` : 'Скачать макет'}</span>
+                  </button>
+                </div>
+
+                {/* Option 2: Full editable project archive */}
+                <div className="flex flex-col justify-between gap-3 rounded-xl border border-white/[0.1] bg-[#0d0d0f] p-4">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2 text-white">
+                      <FileArchive className="h-4 w-4 text-[#a78bfa] shrink-0" />
+                      <h3 className="text-sm font-semibold">Весь проект (.zip)</h3>
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-[#a1a1aa]">
+                      Все настройки, слои, эффекты, аватар, рамка и исходные медиа — чтобы вернуться и доработать макет.
+                    </p>
+                    <p className="font-mono text-[10px] tabular-nums text-[#71717a]">
+                      {showcases.length} витр. · {totalLayers} слоёв · {localMediaCount} файл.
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={isExportingPackage}
+                      onClick={async () => {
+                        setIsExportingPackage(true);
+                        try {
+                          const res = await exportPresetPackageZip(
+                            buildDraftPayload(),
+                            shareTitle,
+                            shareAuthor
+                          );
+                          setSaveNotice(`Сохранён проект ${res.filename} (файлов: ${res.assetCount})`);
+                          setStatusResult({
+                            type: 'success',
+                            text: `Проект ${res.filename} сохранён (медиафайлов: ${res.assetCount}).`,
+                          });
+                        } finally {
+                          setIsExportingPackage(false);
+                        }
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-full bg-[#1f1f24] border border-white/[0.14] px-3 py-2.5 text-xs font-semibold text-white hover:bg-[#2a2a31] disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                    >
+                      <FileArchive className="h-3.5 w-3.5" />
+                      <span>{isExportingPackage ? 'Упаковка...' : 'Сохранить'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isImportingProject}
+                      onClick={() => projectFileInputRef.current?.click()}
+                      title="Открыть сохранённый проект (.zip или .json)"
+                      className="inline-flex items-center justify-center gap-1.5 rounded-full border border-white/[0.12] bg-transparent px-3 py-2.5 text-xs font-medium text-[#d4d4d8] hover:border-white/30 hover:text-white disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>{isImportingProject ? '...' : 'Открыть'}</span>
+                    </button>
+                  </div>
+                </div>
               </div>
 
-              {skippedLocalFiles > 0 && (
-                <p className="rounded-xl border border-[#f59e0b]/30 bg-[#f59e0b]/10 px-3 py-2 text-xs text-[#fde68a]">
-                  Локальные файлы ({skippedLocalFiles}) не попадут в JSON для GitHub Issue — используйте пакет <span className="font-mono">.zip</span> выше.
-                </p>
+              {exportProgress && (
+                <div className="rounded-xl border border-white/[0.1] bg-[#0d0d0f] px-3.5 py-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-[#e4e4e7]">{exportProgress.label}</span>
+                    <span className="font-mono tabular-nums text-white font-semibold">
+                      {exportProgress.percent}%
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#27272a]">
+                    <div
+                      className="h-full bg-white transition-all duration-150"
+                      style={{ width: `${exportProgress.percent}%` }}
+                    />
+                  </div>
+                </div>
               )}
 
-              <pre className="max-h-40 overflow-auto rounded-xl border border-white/[0.08] bg-[#0d0d0f] p-3 font-mono text-[11px] leading-relaxed text-[#a1a1aa]">
-                {jsonString}
-              </pre>
-
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <a
-                  href={issueUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex-1 inline-flex items-center justify-center gap-2 rounded-full bg-white px-4 py-2.5 text-sm font-semibold text-[#0d0d0f] hover:bg-neutral-200"
+              {statusResult && (
+                <div
+                  className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+                    statusResult.type === 'success'
+                      ? anyOverLimit
+                        ? 'border-[#f59e0b]/40 bg-[#f59e0b]/10 text-[#fde68a]'
+                        : 'border-white/[0.12] bg-[#1c1c1f] text-[#e4e4e7]'
+                      : 'border-[#f43f5e]/40 bg-[#f43f5e]/10 text-[#fecdd3]'
+                  }`}
                 >
-                  <span>Открыть Issue на GitHub</span>
-                  <ExternalLink className="h-4 w-4" />
-                </a>
+                  {statusResult.text}
+                </div>
+              )}
+
+              <p className="text-center text-[11px] text-[#71717a]">
+                Сохранённый проект <span className="font-mono text-[#a1a1aa]">.zip</span> или <span className="font-mono text-[#a1a1aa]">.json</span> можно также просто перетащить прямо на окно конструктора.
+              </p>
+
+              {/* Collapsible section for adding curated examples to C7AY/ShowcaseLab/examples/ */}
+              <div className="border-t border-white/[0.08] pt-3 space-y-2.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    navigator.clipboard
-                      .writeText(jsonString)
-                      .then(() => {
-                        setShareCopied(true);
-                        window.setTimeout(() => setShareCopied(false), 1600);
-                      })
-                      .catch(() => {});
-                  }}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-full border border-white/[0.12] bg-[#1c1c1f] px-4 py-2.5 text-xs font-medium text-white hover:border-white/30 cursor-pointer"
+                  onClick={() => setShowRepoSnippet((v) => !v)}
+                  className="flex w-full items-center justify-between text-left text-xs font-medium text-[#a1a1aa] hover:text-white cursor-pointer"
                 >
-                  {shareCopied ? (
-                    <>
-                      <Check className="h-3.5 w-3.5 text-[#22c55e]" />
-                      <span>Скопировано</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" />
-                      <span>Копировать JSON</span>
-                    </>
-                  )}
+                  <span>Добавить в «Примеры работ» ({shareRepo})</span>
+                  <ChevronDown
+                    className={`h-4 w-4 transition-transform ${showRepoSnippet ? 'rotate-180' : ''}`}
+                  />
                 </button>
+
+                {showRepoSnippet && (
+                  <div className="space-y-2.5 rounded-xl border border-white/[0.08] bg-[#0d0d0f] p-3">
+                    <p className="text-[11px] leading-snug text-[#a1a1aa]">
+                      Загрузите <span className="font-mono text-white">{expectedFilename}</span> в папку <span className="font-mono text-white">examples/</span> репозитория и добавьте этот блок в <span className="font-mono text-white">examples/index.json</span>:
+                    </p>
+                    <pre className="max-h-36 overflow-auto rounded-lg border border-white/[0.07] bg-[#141416] p-2.5 font-mono text-[10px] leading-relaxed text-[#d4d4d8]">
+                      {exampleSnippet}
+                    </pre>
+                    <label className="block space-y-1 text-[10px] text-[#71717a]">
+                      <span>Репозиторий (owner/repo)</span>
+                      <input
+                        type="text"
+                        value={shareRepo}
+                        onChange={(e) => {
+                          setShareRepo(e.target.value);
+                          saveConfiguredGithubRepo(e.target.value);
+                        }}
+                        className="w-full rounded-lg border border-white/[0.08] bg-[#141416] px-2.5 py-1.5 font-mono text-[11px] text-white focus:border-white/30 focus:outline-none"
+                      />
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard
+                            .writeText(exampleSnippet)
+                            .then(() => {
+                              setShareCopied(true);
+                              window.setTimeout(() => setShareCopied(false), 1600);
+                            })
+                            .catch(() => {});
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.08] px-3 py-1.5 text-[11px] font-medium text-white hover:bg-white/[0.14] cursor-pointer"
+                      >
+                        {shareCopied ? (
+                          <>
+                            <Check className="h-3.5 w-3.5 text-[#22c55e]" />
+                            <span>Скопировано</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3.5 w-3.5" />
+                            <span>Копировать JSON</span>
+                          </>
+                        )}
+                      </button>
+                      <a
+                        href={repoTreeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] px-3 py-1.5 text-[11px] font-medium text-[#9bd6f8] hover:border-[#66c0f4]/50 hover:text-white"
+                      >
+                        <span>Открыть examples/</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>

@@ -28,11 +28,13 @@ import {
 import {
   STEAM_GIF_LIMIT_BYTES,
   buildCssFilterString,
+  computeCropDrawParams,
   decodeGifFrames,
   formatFileSizeMb,
   probeSingleThreadFfmpeg,
   sliceMediaToGifZip,
   type ColorFilters,
+  type CropFitMode,
   type DecodedGifResult,
   type SlicedSlotResult,
 } from '../utils/gifEngine';
@@ -124,6 +126,10 @@ interface WorkshopSessionState {
   workshopRows: WorkshopRows;
   outputHeight: number;
   cropMode: 'fit-showcase' | 'steam-1920';
+  fitMode: CropFitMode;
+  cropZoom: number;
+  panX: number;
+  panY: number;
   startSec: number;
   endSec: number;
   fps: number;
@@ -203,6 +209,10 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
   const [cropMode, setCropMode] = useState<'fit-showcase' | 'steam-1920'>(
     initialSession?.cropMode ?? 'fit-showcase'
   );
+  const [fitMode, setFitMode] = useState<CropFitMode>(initialSession?.fitMode ?? 'cover');
+  const [cropZoom, setCropZoom] = useState<number>(initialSession?.cropZoom ?? 1);
+  const [panX, setPanX] = useState<number>(initialSession?.panX ?? 0);
+  const [panY, setPanY] = useState<number>(initialSession?.panY ?? 0);
   const [startSec, setStartSec] = useState(initialSession?.startSec ?? 0);
   const [endSec, setEndSec] = useState(initialSession?.endSec ?? 3);
   const [fps, setFps] = useState<number>(initialSession?.fps ?? 15);
@@ -232,6 +242,10 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
       workshopRows,
       outputHeight,
       cropMode,
+      fitMode,
+      cropZoom,
+      panX,
+      panY,
       startSec,
       endSec,
       fps,
@@ -249,6 +263,10 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
     workshopRows,
     outputHeight,
     cropMode,
+    fitMode,
+    cropZoom,
+    panX,
+    panY,
     startSec,
     endSec,
     fps,
@@ -515,15 +533,21 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
         master.height = Math.round(masterH);
         const mCtx = master.getContext('2d');
         if (!mCtx) throw new Error('Не удалось создать Canvas.');
+        mCtx.fillStyle = '#0b0e14';
+        mCtx.fillRect(0, 0, master.width, master.height);
         mCtx.filter = cssFilter;
 
         if (cropMode === 'steam-1920') {
           mCtx.drawImage(img, 0, 0, STEAM_GRID.BG_WIDTH, bgDisplayH);
         } else {
-          const coverScale = Math.max(bounds.width / media.width, bounds.height / media.height);
-          const dw = media.width * coverScale;
-          const dh = media.height * coverScale;
-          mCtx.drawImage(img, (bounds.width - dw) / 2, (bounds.height - dh) / 2, dw, dh);
+          const draw = computeCropDrawParams(
+            bounds.width,
+            bounds.height,
+            media.width,
+            media.height,
+            { fitMode, cropZoom, panX, panY }
+          );
+          mCtx.drawImage(img, draw.dx, draw.dy, draw.drawW, draw.drawH);
         }
         mCtx.filter = 'none';
 
@@ -592,6 +616,10 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
         sourceHeight: media.height,
         slots,
         cropMode,
+        fitMode,
+        cropZoom,
+        panX,
+        panY,
         startSec,
         endSec,
         fps,
@@ -824,87 +852,126 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
               </div>
             </div>
 
-            {/* Filtered live preview + overlay showing exact slot cuts */}
-            <div className="relative overflow-hidden rounded-xl border border-white/[0.08] bg-[#0b0e14]">
-              {media.type === 'video' ? (
-                <video
-                  ref={previewVideoRef}
-                  src={media.url}
-                  controls
-                  muted
-                  loop
-                  playsInline
-                  onTimeUpdate={(e) => setPlayerTime(e.currentTarget.currentTime)}
-                  onLoadedMetadata={(e) => setPlayerTime(e.currentTarget.currentTime)}
-                  style={{ filter: cssFilter }}
-                  className="block w-full max-h-[440px] object-contain"
-                />
-              ) : (
-                <img
-                  src={media.url}
-                  alt={media.name}
-                  style={{ filter: cssFilter }}
-                  className="block w-full max-h-[440px] object-contain"
-                />
-              )}
+            {/* Filtered live preview + overlay locked accurately to actual media aspect ratio */}
+            <div className="relative flex min-h-[260px] items-center justify-center overflow-hidden rounded-xl border border-white/[0.08] bg-[#0b0e14] p-4">
+              {(() => {
+                const bgDisplayH = (media.height / Math.max(1, media.width)) * STEAM_GRID.BG_WIDTH;
+                const draw =
+                  cropMode === 'steam-1920'
+                    ? { dx: 0, dy: 0, drawW: STEAM_GRID.BG_WIDTH, drawH: bgDisplayH }
+                    : computeCropDrawParams(
+                        bounds.width,
+                        bounds.height,
+                        media.width,
+                        media.height,
+                        { fitMode, cropZoom, panX, panY }
+                      );
 
-              {/* Subtle slice guide overlay */}
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 flex items-center justify-center"
-              >
-                <div
-                  className="relative h-full w-full max-w-[92%] max-h-[90%]"
-                  style={{
-                    aspectRatio:
-                      cropMode === 'steam-1920'
-                        ? `${STEAM_GRID.BG_WIDTH} / ${(media.height / media.width) * STEAM_GRID.BG_WIDTH}`
-                        : `${bounds.width} / ${bounds.height}`,
-                  }}
-                >
-                  {slots.map((slot) => {
-                    const bgDisplayH = (media.height / media.width) * STEAM_GRID.BG_WIDTH;
-                    const leftPct =
-                      cropMode === 'steam-1920'
-                        ? (slot.x / STEAM_GRID.BG_WIDTH) * 100
-                        : ((slot.x - bounds.x) / bounds.width) * 100;
-                    const topPct =
-                      cropMode === 'steam-1920'
-                        ? (slot.y / bgDisplayH) * 100
-                        : ((slot.y - bounds.y) / bounds.height) * 100;
-                    const widthPct =
-                      cropMode === 'steam-1920'
-                        ? (slot.width / STEAM_GRID.BG_WIDTH) * 100
-                        : (slot.width / bounds.width) * 100;
-                    const heightPct =
-                      cropMode === 'steam-1920'
-                        ? (slot.height / bgDisplayH) * 100
-                        : (slot.height / bounds.height) * 100;
+                // Express the showcase crop box in % of the rendered source media box
+                const cropLeftPct = (-draw.dx / draw.drawW) * 100;
+                const cropTopPct = (-draw.dy / draw.drawH) * 100;
+                const cropWidthPct = (bounds.width / draw.drawW) * 100;
+                const cropHeightPct = (bounds.height / draw.drawH) * 100;
+                const showLetterboxNote =
+                  cropMode === 'fit-showcase' && (cropWidthPct > 100.5 || cropHeightPct > 100.5);
 
-                    return (
-                      <div
-                        key={slot.id}
-                        style={{
-                          left: `${leftPct}%`,
-                          top: `${topPct}%`,
-                          width: `${widthPct}%`,
-                          height: `${heightPct}%`,
-                        }}
-                        className="absolute border border-dashed border-[#66c0f4]/80 bg-[#66c0f4]/5 flex items-start justify-start p-1 overflow-hidden"
-                      >
-                        <SlotContourOverlay
-                          width={slot.width}
-                          height={slot.height}
-                          settings={contourEffect}
+                return (
+                  <div className="relative flex w-full flex-col items-center gap-2">
+                    <div className="relative inline-block max-w-full">
+                      {media.type === 'video' ? (
+                        <video
+                          ref={previewVideoRef}
+                          src={media.url}
+                          controls
+                          muted
+                          loop
+                          playsInline
+                          onTimeUpdate={(e) => setPlayerTime(e.currentTarget.currentTime)}
+                          onLoadedMetadata={(e) => setPlayerTime(e.currentTarget.currentTime)}
+                          style={{ filter: cssFilter }}
+                          className="block max-h-[420px] max-w-full h-auto w-auto rounded"
                         />
-                        <span className="relative z-10 rounded bg-[#0b0e14]/80 px-1 py-0.5 font-mono text-[9px] text-[#66c0f4]">
-                          {slot.label}
-                        </span>
+                      ) : (
+                        <img
+                          src={media.url}
+                          alt={media.name}
+                          style={{ filter: cssFilter }}
+                          className="block max-h-[420px] max-w-full h-auto w-auto rounded"
+                        />
+                      )}
+
+                      {/* Exact slice guide overlay aligned pixel-for-pixel with rendered media */}
+                      <div
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0"
+                      >
+                        {cropMode === 'steam-1920' ? (
+                          slots.map((slot) => (
+                            <div
+                              key={slot.id}
+                              style={{
+                                left: `${(slot.x / STEAM_GRID.BG_WIDTH) * 100}%`,
+                                top: `${(slot.y / bgDisplayH) * 100}%`,
+                                width: `${(slot.width / STEAM_GRID.BG_WIDTH) * 100}%`,
+                                height: `${(slot.height / bgDisplayH) * 100}%`,
+                              }}
+                              className="absolute overflow-hidden border border-dashed border-[#66c0f4] bg-[#66c0f4]/5 p-1 flex items-start justify-start"
+                            >
+                              <SlotContourOverlay
+                                width={slot.width}
+                                height={slot.height}
+                                settings={contourEffect}
+                              />
+                              <span className="relative z-10 rounded bg-[#0b0e14]/85 px-1 py-0.5 font-mono text-[9px] text-[#66c0f4]">
+                                {slot.label}
+                              </span>
+                            </div>
+                          ))
+                        ) : (
+                          <div
+                            className="absolute"
+                            style={{
+                              left: `${cropLeftPct}%`,
+                              top: `${cropTopPct}%`,
+                              width: `${cropWidthPct}%`,
+                              height: `${cropHeightPct}%`,
+                              boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.5)',
+                            }}
+                          >
+                            {slots.map((slot) => (
+                              <div
+                                key={slot.id}
+                                style={{
+                                  left: `${((slot.x - bounds.x) / bounds.width) * 100}%`,
+                                  top: `${((slot.y - bounds.y) / bounds.height) * 100}%`,
+                                  width: `${(slot.width / bounds.width) * 100}%`,
+                                  height: `${(slot.height / bounds.height) * 100}%`,
+                                }}
+                                className="absolute overflow-hidden border border-dashed border-[#66c0f4] bg-[#66c0f4]/5 p-1 flex items-start justify-start"
+                              >
+                                <SlotContourOverlay
+                                  width={slot.width}
+                                  height={slot.height}
+                                  settings={contourEffect}
+                                />
+                                <span className="relative z-10 rounded bg-[#0b0e14]/85 px-1 py-0.5 font-mono text-[9px] text-[#66c0f4]">
+                                  {slot.label} {slot.width}×{slot.height}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                    );
-                  })}
-                </div>
-              </div>
+                    </div>
+
+                    {showLetterboxNote && (
+                      <p className="text-[11px] text-[#9bd6f8] text-center">
+                        Изображение вписано целиком без обрезки — пустые поля заполнятся тёмным фоном.
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Progress bar when slicing */}
@@ -1021,6 +1088,116 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
                   Фон Steam 1920px
                 </button>
               </div>
+
+              {cropMode === 'fit-showcase' && (
+                <div className="space-y-2.5 rounded-lg border border-white/[0.08] bg-[#0b0e14]/70 p-3 mt-1.5">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFitMode('cover');
+                        setCropZoom(1);
+                        setPanX(0);
+                        setPanY(0);
+                      }}
+                      className={`rounded-md border px-2 py-1 text-[11px] font-medium cursor-pointer ${
+                        fitMode === 'cover'
+                          ? 'border-[#66c0f4]/50 bg-[#66c0f4]/15 text-[#9bd6f8]'
+                          : 'border-white/[0.08] bg-[#151922] text-[#9aa5b4] hover:text-white'
+                      }`}
+                    >
+                      Заполнить
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFitMode('contain');
+                        setCropZoom(1);
+                        setPanX(0);
+                        setPanY(0);
+                      }}
+                      className={`rounded-md border px-2 py-1 text-[11px] font-medium cursor-pointer ${
+                        fitMode === 'contain'
+                          ? 'border-[#66c0f4]/50 bg-[#66c0f4]/15 text-[#9bd6f8]'
+                          : 'border-white/[0.08] bg-[#151922] text-[#9aa5b4] hover:text-white'
+                      }`}
+                    >
+                      Вписать целиком
+                    </button>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px] text-[#9aa5b4]">
+                      <span>Масштаб / зум</span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono tabular-nums text-white">
+                          {Math.round(cropZoom * 100)}%
+                        </span>
+                        {(cropZoom !== 1 || panX !== 0 || panY !== 0) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCropZoom(1);
+                              setPanX(0);
+                              setPanY(0);
+                            }}
+                            className="text-[10px] text-[#66c0f4] hover:text-white cursor-pointer"
+                            title="Сбросить масштаб и смещение"
+                          >
+                            Сброс
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={2.5}
+                      step={0.05}
+                      value={cropZoom}
+                      onChange={(e) => setCropZoom(Number(e.target.value))}
+                      className="w-full accent-[#66c0f4]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="space-y-0.5">
+                      <div className="flex justify-between text-[10px] text-[#9aa5b4]">
+                        <span>Сдвиг X</span>
+                        <span className="font-mono tabular-nums text-white">
+                          {Math.round(panX * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-1}
+                        max={1}
+                        step={0.02}
+                        value={panX}
+                        onChange={(e) => setPanX(Number(e.target.value))}
+                        className="w-full accent-[#66c0f4]"
+                      />
+                    </div>
+                    <div className="space-y-0.5">
+                      <div className="flex justify-between text-[10px] text-[#9aa5b4]">
+                        <span>Сдвиг Y</span>
+                        <span className="font-mono tabular-nums text-white">
+                          {Math.round(panY * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-1}
+                        max={1}
+                        step={0.02}
+                        value={panY}
+                        onChange={(e) => setPanY(Number(e.target.value))}
+                        className="w-full accent-[#66c0f4]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Animation-only controls (hidden for static images) */}

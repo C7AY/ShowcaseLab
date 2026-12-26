@@ -6,7 +6,6 @@ import {
   Minimize2,
   Scissors,
   Type,
-  Video,
   Wrench,
 } from 'lucide-react';
 import { isNavGroup, type NavItem, type NavLeafItem, type PageId } from '../types/navigation';
@@ -36,13 +35,6 @@ export const NAVIGATION_ITEMS: NavItem[] = [
     icon: Wrench,
     children: [
       {
-        id: 'tool-video',
-        label: 'Витрина видео',
-        description: 'Оформление превью и сетки роликов',
-        icon: Video,
-        section: 'Инструменты',
-      },
-      {
         id: 'tool-text',
         label: 'Текстовые витрины',
         description: 'BB-код, рамки и ASCII-блоки',
@@ -59,8 +51,8 @@ export const NAVIGATION_ITEMS: NavItem[] = [
   },
   {
     id: 'gallery',
-    label: 'Галерея работ',
-    description: 'Лента пресетов из GitHub Issues',
+    label: 'Примеры работ',
+    description: 'Готовые макеты из репозитория и импорт .zip',
     icon: ImagePlus,
   },
   {

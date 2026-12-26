@@ -80,10 +80,16 @@ function mapRewardItem(item: RawRewardItem): LiveSteamBackgroundResult | null {
     fullUrl,
     imageUrl: staticImg || fullUrl,
     videoUrl,
-    pointsShopUrl: appid
-      ? `https://store.steampowered.com/points/shop/app/${appid}/cluster/5`
-      : 'https://store.steampowered.com/points/shop/c/backgrounds',
-    marketUrl: `https://steamcommunity.com/market/search?category_753_item_class%5B%5D=tag_item_class_3&q=${encodeURIComponent(name)}`,
+    pointsShopUrl:
+      appid && item.defid
+        ? `https://store.steampowered.com/points/shop/app/${appid}/reward/${item.defid}`
+        : appid
+        ? `https://store.steampowered.com/points/shop/app/${appid}/cluster/5`
+        : 'https://store.steampowered.com/points/shop/c/backgrounds',
+    marketUrl: `https://steamcommunity.com/market/search?${new URLSearchParams({
+      appid: '753',
+      q: name,
+    }).toString()}`,
     marketable: !isAnimated && appid !== 1263950 && appid !== 1600530,
     pricePoints: Number(item.point_cost ?? (isAnimated ? 2000 : 500)),
     dominantColor: '#1b2838',
