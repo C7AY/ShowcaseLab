@@ -271,6 +271,83 @@ function buildAccurateSteamBackgroundMarketUrl(
   return `https://steamcommunity.com/market/search?${params.toString()}`;
 }
 
+/**
+ * Shifts each showcase's layers vertically by the exact delta its stacked slots moved
+ * (e.g. when a showcase above is deleted, reordered, resized, or switches mode/rows).
+ */
+function syncShowcaseLayerPositionsAfterLayoutChange(
+  prevList: ShowcaseInstance[],
+  nextList: ShowcaseInstance[]
+): ShowcaseInstance[] {
+  const prevMap = getStackedShowcaseSlots(prevList);
+  const nextMap = getStackedShowcaseSlots(nextList);
+
+  let anyChanged = false;
+  const shifted = nextList.map((sc) => {
+    const prevSlots = prevMap.get(sc.id);
+    const nextSlots = nextMap.get(sc.id);
+    if (!prevSlots?.length || !nextSlots?.length || sc.scene.layers.length === 0) {
+      return sc;
+    }
+    const prevTop = Math.min(...prevSlots.map((s) => s.y));
+    const nextTop = Math.min(...nextSlots.map((s) => s.y));
+    const deltaY = Math.round(nextTop - prevTop);
+    if (deltaY === 0) return sc;
+
+    anyChanged = true;
+    return {
+      ...sc,
+      scene: {
+        ...sc.scene,
+        layers: sc.scene.layers.map((layer) => ({
+          ...layer,
+          y: Math.round(layer.y + deltaY),
+        })),
+      },
+    };
+  });
+
+  return anyChanged ? shifted : nextList;
+}
+
+/**
+ * Finds showcase slots whose dimensions match an added image/GIF closely enough
+ * to auto-align it cleanly inside the slot.
+ */
+function findMatchingSlotsForImage(
+  dims: { width: number; height: number },
+  slots: SlotRect[]
+): SlotRect[] {
+  if (dims.width <= 0 || dims.height <= 0 || slots.length === 0) return [];
+  const imgRatio = dims.width / dims.height;
+
+  const exactOrClose = slots.filter((s) => {
+    const dw = Math.abs(dims.width - s.width);
+    const dh = Math.abs(dims.height - s.height);
+    const wTol = Math.max(6, s.width * 0.06);
+    const hTol = Math.max(6, s.height * 0.06);
+    return dw <= wTol && dh <= hTol;
+  });
+  if (exactOrClose.length > 0) return exactOrClose;
+
+  return slots.filter((s) => {
+    if (s.width <= 0 || s.height <= 0) return false;
+    const dw = Math.abs(dims.width - s.width);
+    const wTol = Math.max(4, s.width * 0.05);
+    const sRatio = s.width / s.height;
+    return dw <= wTol && Math.abs(imgRatio - sRatio) <= 0.06;
+  });
+}
+
+function isLayerCenterInsideSlot(layer: CanvasLayer, slot: SlotRect): boolean {
+  return (
+    layer.x >= slot.x &&
+    layer.x <= slot.x + slot.width &&
+    layer.y >= slot.y &&
+    layer.y <= slot.y + slot.height
+  );
+}
+
 function makeShowcaseId(): string {
   return `sc-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
@@ -872,7 +949,10 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
 
   const updateShowcaseById = useCallback(
     (id: string, updater: (prev: ShowcaseInstance) => ShowcaseInstance) => {
-      setShowcases((prev) => prev.map((sc) => (sc.id === id ? updater(sc) : sc)));
+      setShowcases((prev) => {
+        const next = prev.map((sc) => (sc.id === id ? updater(sc) : sc));
+        return syncShowcaseLayerPositionsAfterLayoutChange(prev, next);
+      });
     },
     []
   );
@@ -1000,7 +1080,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
         setActiveZone(next[Math.max(0, idx - 1)].id);
         setSelectedLayerId(null);
       }
-      return next;
+      return syncShowcaseLayerPositionsAfterLayoutChange(prev, next);
     });
   };
 
@@ -1012,7 +1092,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
       if (targetIdx < 0 || targetIdx >= prev.length) return prev;
       const next = [...prev];
       [next[idx], next[targetIdx]] = [next[targetIdx], next[idx]];
-      return next;
+      return syncShowcaseLayerPositionsAfterLayoutChange(prev, next);
     });
   };
 
@@ -1602,14 +1682,18 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
       }
 
       const bounds = getShowcaseBounds(slots);
+      const matchingSlots =
+        activeZone !== 'avatar' ? findMatchingSlotsForImage(dims, slots) : [];
       const maxW = Math.min(bounds.width * 0.92, 540);
       const maxH = Math.min(bounds.height * 0.92, 740);
       const ratio = Math.min(maxW / dims.width, maxH / dims.height, 1);
       const w = Math.max(40, Math.round(dims.width * ratio));
       const h = Math.max(40, Math.round(dims.height * ratio));
 
-      const newLayer: ImageLayer = {
-        id: makeLayerId('img'),
+      const layerId = makeLayerId('img');
+
+      const baseLayer: ImageLayer = {
+        id: layerId,
         name,
         type: 'image',
         src,
@@ -1643,11 +1727,77 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
         saturation: 1,
       };
 
-      setActiveLayers((prev) => [...prev, newLayer]);
-      setSelectedLayerId(newLayer.id);
+      const latestLayers =
+        activeZone === 'avatar'
+          ? avatarScene.layers
+          : showcasesRef.current.find((s) => s.id === activeShowcase.id)?.scene.layers ?? [];
+      let previewSnappedLabel: string | null = null;
+      let previewAllFull = false;
+      if (matchingSlots.length > 0) {
+        const existingImgs = latestLayers.filter(
+          (l): l is ImageLayer => l.type === 'image' && l.visible
+        );
+        const emptySlot = matchingSlots.find(
+          (s) => !existingImgs.some((im) => isLayerCenterInsideSlot(im, s))
+        );
+        const targetSlot =
+          emptySlot ??
+          matchingSlots[
+            existingImgs.filter((im) =>
+              matchingSlots.some((s) => isLayerCenterInsideSlot(im, s))
+            ).length % matchingSlots.length
+          ];
+        previewSnappedLabel = targetSlot.label;
+        previewAllFull = !emptySlot;
+      }
+
+      setActiveLayers((prev) => {
+        if (matchingSlots.length > 0) {
+          const existingImgs = prev.filter(
+            (l): l is ImageLayer => l.type === 'image' && l.visible
+          );
+          const emptySlot = matchingSlots.find(
+            (s) => !existingImgs.some((im) => isLayerCenterInsideSlot(im, s))
+          );
+          const targetSlot =
+            emptySlot ??
+            matchingSlots[
+              existingImgs.filter((im) =>
+                matchingSlots.some((s) => isLayerCenterInsideSlot(im, s))
+              ).length % matchingSlots.length
+            ];
+          return [
+            ...prev,
+            {
+              ...baseLayer,
+              x: Math.round(targetSlot.x + targetSlot.width / 2),
+              y: Math.round(targetSlot.y + targetSlot.height / 2),
+              width: Math.round(targetSlot.width),
+              height: Math.round(targetSlot.height),
+              scaleX: 1,
+              scaleY: 1,
+              rotation: 0,
+            },
+          ];
+        }
+        return [...prev, baseLayer];
+      });
+      setSelectedLayerId(layerId);
       setActiveTab('character');
 
-      if (activeZone !== 'avatar' && activeShowcase.mode === 'adaptive') {
+      if (previewSnappedLabel) {
+        setSaveNotice(
+          previewAllFull
+            ? `Автовыравнивание: «${name}» → ${previewSnappedLabel} (слоты заняты — можно поменять местами в «Слоях»)`
+            : `Автовыравнивание: «${name}» → ${previewSnappedLabel}`
+        );
+      }
+
+      if (
+        activeZone !== 'avatar' &&
+        activeShowcase.mode === 'adaptive' &&
+        !previewSnappedLabel
+      ) {
         updateShowcaseById(activeShowcase.id, (prev) => ({
           ...prev,
           height: clampShowcaseHeight(
@@ -1656,7 +1806,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
         }));
       }
     },
-    [slots, setActiveLayers, activeZone, activeShowcase.mode, activeShowcase.id, updateShowcaseById]
+    [slots, setActiveLayers, activeZone, activeShowcase.mode, activeShowcase.id, updateShowcaseById, avatarScene.layers]
   );
 
   const showcasesRef = useRef<ShowcaseInstance[]>(showcases);
@@ -2117,6 +2267,55 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
       next.splice(toIdx, 0, moved);
       return next;
     });
+  };
+
+  const handleSwapLayerPositions = (idA: string, idB: string) => {
+    if (idA === idB) return;
+    const currentA = activeScene.layers.find((l) => l.id === idA);
+    const currentB = activeScene.layers.find((l) => l.id === idB);
+    setActiveLayers((prev) => {
+      const idxA = prev.findIndex((l) => l.id === idA);
+      const idxB = prev.findIndex((l) => l.id === idB);
+      if (idxA === -1 || idxB === -1) return prev;
+      const a = prev[idxA];
+      const b = prev[idxB];
+      const next = [...prev];
+      const bothImages = a.type === 'image' && b.type === 'image';
+      next[idxA] = {
+        ...a,
+        x: b.x,
+        y: b.y,
+        scaleX: b.scaleX,
+        scaleY: b.scaleY,
+        rotation: b.rotation,
+        ...(bothImages
+          ? {
+              width: b.width,
+              height: b.height,
+              sourceSliceFormat: b.sourceSliceFormat ?? a.sourceSliceFormat,
+            }
+          : {}),
+      } as CanvasLayer;
+      next[idxB] = {
+        ...b,
+        x: a.x,
+        y: a.y,
+        scaleX: a.scaleX,
+        scaleY: a.scaleY,
+        rotation: a.rotation,
+        ...(bothImages
+          ? {
+              width: a.width,
+              height: a.height,
+              sourceSliceFormat: a.sourceSliceFormat ?? b.sourceSliceFormat,
+            }
+          : {}),
+      } as CanvasLayer;
+      return next;
+    });
+    if (currentA && currentB) {
+      setSaveNotice(`Поменяли местами: «${currentA.name}» ⇄ «${currentB.name}»`);
+    }
   };
 
   const handleToggleVisible = (id: string) => {
@@ -3216,7 +3415,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                 );
                 const positionedMap = getStackedShowcaseSlots(updatedList);
                 const targetSlots = positionedMap.get(activeShowcase.id) ?? [];
-                return updatedList.map((sc) => {
+                const aligned = updatedList.map((sc) => {
                   if (sc.id !== activeShowcase.id) return sc;
                   let slicedSeq = 0;
                   const alignedLayers = sc.scene.layers.map((layer) => {
@@ -3250,6 +3449,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                     scene: { ...sc.scene, layers: alignedLayers },
                   };
                 });
+                return syncShowcaseLayerPositionsAfterLayoutChange(prev, aligned);
               });
               setSaveNotice(`Формат витрины выровнен под «${targetLabel}»`);
             };
@@ -3573,6 +3773,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
             onToggleGroupLocked={handleToggleGroupLocked}
             onSelectGroupTab={handleSelectGroupTab}
             layers={activeScene.layers}
+            slots={activeZone !== 'avatar' ? slots : undefined}
             selectedLayerId={selectedLayerId}
             onSelectLayer={(id) => {
               setSelectedLayerId(id);
@@ -3582,6 +3783,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
             }}
             onMoveLayer={handleMoveLayer}
             onReorderLayers={handleReorderLayers}
+            onSwapLayers={handleSwapLayerPositions}
             onToggleLayerVisible={handleToggleVisible}
             onToggleLayerLocked={handleToggleLocked}
             onDeleteLayer={handleDeleteLayer}

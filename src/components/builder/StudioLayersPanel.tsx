@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   ArrowDown,
+  ArrowLeftRight,
   ArrowUp,
   Eye,
   EyeOff,
@@ -15,7 +16,7 @@ import {
   Type,
   Unlock,
 } from 'lucide-react';
-import type { BackgroundState, CanvasLayer, ImageLayer } from '../../types/builder';
+import type { BackgroundState, CanvasLayer, ImageLayer, SlotRect } from '../../types/builder';
 import {
   MAIN_LAYER_META,
   type LayerGroupFlagsMap,
@@ -32,10 +33,12 @@ interface StudioLayersPanelProps {
   onToggleGroupLocked: (id: MainLayerGroupId) => void;
   onSelectGroupTab: (id: MainLayerGroupId) => void;
   layers: CanvasLayer[];
+  slots?: SlotRect[];
   selectedLayerId: string | null;
   onSelectLayer: (id: string) => void;
   onMoveLayer: (id: string, direction: 'up' | 'down') => void;
   onReorderLayers?: (fromId: string, toId: string) => void;
+  onSwapLayers?: (idA: string, idB: string) => void;
   onToggleLayerVisible: (id: string) => void;
   onToggleLayerLocked: (id: string) => void;
   onDeleteLayer: (id: string) => void;
@@ -60,10 +63,12 @@ export function StudioLayersPanel({
   onToggleGroupLocked,
   onSelectGroupTab,
   layers,
+  slots = [],
   selectedLayerId,
   onSelectLayer,
   onMoveLayer,
   onReorderLayers,
+  onSwapLayers,
   onToggleLayerVisible,
   onToggleLayerLocked,
   onDeleteLayer,
@@ -75,12 +80,41 @@ export function StudioLayersPanel({
   const [dragOverGroupId, setDragOverGroupId] = useState<MainLayerGroupId | null>(null);
   const [draggedLayerId, setDraggedLayerId] = useState<string | null>(null);
   const [dragOverLayerId, setDragOverLayerId] = useState<string | null>(null);
+  const [swapSourceId, setSwapSourceId] = useState<string | null>(null);
 
   const reversedGroups = [...layerOrder].reverse();
   const reversedSubLayers = [...layers].reverse();
   const firstCharImg = [...layers]
     .reverse()
     .find((l) => l.type === 'image') as ImageLayer | undefined;
+
+  const swapSourceLayer = swapSourceId
+    ? layers.find((l) => l.id === swapSourceId) ?? null
+    : null;
+
+  const areSwapCompatible = (a: CanvasLayer, b: CanvasLayer): boolean => {
+    if (a.id === b.id || a.type !== 'image' || b.type !== 'image') return false;
+    const aw = Math.abs(a.width * a.scaleX);
+    const ah = Math.abs(a.height * a.scaleY);
+    const bw = Math.abs(b.width * b.scaleX);
+    const bh = Math.abs(b.height * b.scaleY);
+    return (
+      Math.abs(aw - bw) <= Math.max(8, Math.max(aw, bw) * 0.08) &&
+      Math.abs(ah - bh) <= Math.max(8, Math.max(ah, bh) * 0.08)
+    );
+  };
+
+  const getSlotNumberForLayer = (layer: CanvasLayer): number | null => {
+    if (slots.length === 0) return null;
+    const idx = slots.findIndex(
+      (s) =>
+        layer.x >= s.x &&
+        layer.x <= s.x + s.width &&
+        layer.y >= s.y &&
+        layer.y <= s.y + s.height
+    );
+    return idx >= 0 ? idx + 1 : null;
+  };
 
   return (
     <section
@@ -246,6 +280,20 @@ export function StudioLayersPanel({
         {/* Sub-layers inside Изображение / Текст */}
         {reversedSubLayers.length > 0 && (
           <div className="pt-2 mt-2 border-t border-white/[0.06] space-y-1.5 max-h-[260px] overflow-y-auto">
+            {swapSourceLayer && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-sky-400/40 bg-sky-500/10 px-2.5 py-1.5 text-[10px] text-sky-200">
+                <span className="truncate">
+                  Обмен «{swapSourceLayer.name}» — выберите пару
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSwapSourceId(null)}
+                  className="shrink-0 font-semibold text-white hover:underline cursor-pointer"
+                >
+                  Отмена
+                </button>
+              </div>
+            )}
             {reversedSubLayers.map((layer, revIdx) => {
               const isSelected = layer.id === selectedLayerId;
               const isTop = revIdx === 0;
@@ -255,6 +303,17 @@ export function StudioLayersPanel({
                 dragOverLayerId === layer.id &&
                 draggedLayerId !== null &&
                 draggedLayerId !== layer.id;
+              const slotNum = getSlotNumberForLayer(layer);
+              const compatiblePartners = onSwapLayers
+                ? layers.filter((other) => areSwapCompatible(layer, other))
+                : [];
+              const isSwapSource = swapSourceLayer?.id === layer.id;
+              const isSwapCandidate = Boolean(
+                swapSourceLayer &&
+                  !isSwapSource &&
+                  areSwapCompatible(swapSourceLayer, layer)
+              );
+
               return (
                 <div
                   key={layer.id}
@@ -288,15 +347,26 @@ export function StudioLayersPanel({
                     setDraggedLayerId(null);
                     setDragOverLayerId(null);
                   }}
-                  onClick={() => onSelectLayer(layer.id)}
+                  onClick={() => {
+                    if (isSwapCandidate && swapSourceLayer && onSwapLayers) {
+                      onSwapLayers(swapSourceLayer.id, layer.id);
+                      setSwapSourceId(null);
+                      return;
+                    }
+                    onSelectLayer(layer.id);
+                  }}
                   className={`rounded-xl border px-2.5 py-2 transition-colors cursor-pointer ${
-                    isDraggingLayer
-                      ? 'opacity-45 border-white/40 bg-[#1c1c1f]'
-                      : isDropTargetLayer
-                        ? 'border-t-2 border-t-white border-white/30 bg-[#26262a]'
-                        : isSelected
-                          ? 'border-white bg-[#26262a]'
-                          : 'border-white/[0.06] bg-[#0d0d0f] hover:border-white/20'
+                    isSwapSource
+                      ? 'border-sky-400 bg-sky-500/15'
+                      : isSwapCandidate
+                        ? 'border-dashed border-sky-400/70 bg-sky-500/10 hover:bg-sky-500/20'
+                        : isDraggingLayer
+                          ? 'opacity-45 border-white/40 bg-[#1c1c1f]'
+                          : isDropTargetLayer
+                            ? 'border-t-2 border-t-white border-white/30 bg-[#26262a]'
+                            : isSelected
+                              ? 'border-white bg-[#26262a]'
+                              : 'border-white/[0.06] bg-[#0d0d0f] hover:border-white/20'
                   }`}
                 >
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -324,13 +394,18 @@ export function StudioLayersPanel({
                     >
                       {layer.name}
                     </span>
+                    {slotNum !== null && (
+                      <span className="shrink-0 rounded bg-white/[0.08] px-1 py-0.5 text-[9px] font-semibold text-[#d4d4d8]">
+                        #{slotNum}
+                      </span>
+                    )}
                   </div>
 
                   <div
                     className="mt-1.5 flex items-center justify-between border-t border-white/[0.05] pt-1"
                     onClick={(e) => e.stopPropagation()}
                   >
-                    <div className="flex gap-0.5">
+                    <div className="flex items-center gap-0.5">
                       <button
                         type="button"
                         disabled={isTop}
@@ -347,6 +422,49 @@ export function StudioLayersPanel({
                       >
                         <ArrowDown className="h-3 w-3" />
                       </button>
+                      {compatiblePartners.length > 0 && onSwapLayers && (
+                        isSwapCandidate && swapSourceLayer ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSwapLayers(swapSourceLayer.id, layer.id);
+                              setSwapSourceId(null);
+                            }}
+                            title="Поменять местами с выбранным слоем"
+                            className="ml-1 inline-flex h-5 items-center gap-1 rounded bg-sky-500/25 px-1.5 text-[9px] font-semibold text-sky-200 hover:bg-sky-500/40 cursor-pointer"
+                          >
+                            <ArrowLeftRight className="h-2.5 w-2.5" />
+                            <span>Сюда</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isSwapSource) {
+                                setSwapSourceId(null);
+                              } else if (compatiblePartners.length === 1) {
+                                onSwapLayers(layer.id, compatiblePartners[0].id);
+                                setSwapSourceId(null);
+                              } else {
+                                setSwapSourceId(layer.id);
+                              }
+                            }}
+                            title={
+                              compatiblePartners.length === 1
+                                ? `Быстро поменять местами с «${compatiblePartners[0].name}»`
+                                : 'Поменять местами со слоем такого же размера'
+                            }
+                            aria-label="Поменять местами"
+                            className={`ml-0.5 flex h-5 w-5 items-center justify-center rounded transition-colors cursor-pointer ${
+                              isSwapSource
+                                ? 'bg-sky-500/30 text-sky-200'
+                                : 'text-[#a1a1aa] hover:bg-white/[0.08] hover:text-sky-300'
+                            }`}
+                          >
+                            <ArrowLeftRight className="h-3 w-3" />
+                          </button>
+                        )
+                      )}
                     </div>
                     <div className="flex gap-0.5">
                       <button
