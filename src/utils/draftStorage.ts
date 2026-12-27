@@ -108,7 +108,11 @@ function serializeDraftPayload(draft: BuilderDraft): SerializedDraft {
   const serializedBg = {
     sourceType: draft.background.sourceType,
     dbId: draft.background.dbId,
-    url: draft.background.sourceType === 'file' ? undefined : draft.background.url,
+    url:
+      draft.background.localFile || draft.background.url.startsWith('blob:')
+        ? undefined
+        : draft.background.url,
+    remoteUrl: draft.background.remoteUrl,
     name: draft.background.name,
     mimeType: draft.background.mimeType,
     isVideo: draft.background.isVideo,
@@ -116,6 +120,44 @@ function serializeDraftPayload(draft: BuilderDraft): SerializedDraft {
     naturalWidth: draft.background.naturalWidth,
     naturalHeight: draft.background.naturalHeight,
   };
+
+  const serializedSteamAvatar = draft.steamAvatar
+    ? {
+        ...draft.steamAvatar,
+        gifUrl: draft.steamAvatar.localBlob ? '' : draft.steamAvatar.gifUrl,
+        staticUrl: draft.steamAvatar.staticLocalBlob
+          ? ''
+          : draft.steamAvatar.localBlob && draft.steamAvatar.staticUrl.startsWith('blob:')
+          ? ''
+          : draft.steamAvatar.staticUrl,
+      }
+    : null;
+
+  const serializedSteamAvatarFrame = draft.steamAvatarFrame
+    ? {
+        ...draft.steamAvatarFrame,
+        frameUrl: draft.steamAvatarFrame.localBlob ? '' : draft.steamAvatarFrame.frameUrl,
+        staticUrl: draft.steamAvatarFrame.staticLocalBlob
+          ? ''
+          : draft.steamAvatarFrame.localBlob && draft.steamAvatarFrame.staticUrl.startsWith('blob:')
+          ? ''
+          : draft.steamAvatarFrame.staticUrl,
+      }
+    : null;
+
+  const serializedSteamProfileMeta = draft.steamProfileMeta
+    ? {
+        ...draft.steamProfileMeta,
+        badge: draft.steamProfileMeta.badge
+          ? {
+              ...draft.steamProfileMeta.badge,
+              iconUrl: draft.steamProfileMeta.badge.localBlob
+                ? ''
+                : draft.steamProfileMeta.badge.iconUrl,
+            }
+          : null,
+      }
+    : null;
 
   return {
     mode: draft.mode,
@@ -134,6 +176,7 @@ function serializeDraftPayload(draft: BuilderDraft): SerializedDraft {
     frameSettings: draft.frameSettings,
     effectSettings: draft.effectSettings,
     glitchSettings: draft.glitchSettings,
+    gifLoopSettings: draft.gifLoopSettings,
     showcases: draft.showcases?.map((sc) => ({
       ...sc,
       scene: serializeZoneScene(sc.scene)!,
@@ -141,9 +184,9 @@ function serializeDraftPayload(draft: BuilderDraft): SerializedDraft {
     secondaryScene: serializeZoneScene(draft.secondaryScene),
     avatarEnabled: draft.avatarEnabled,
     avatarScene: serializeZoneScene(draft.avatarScene),
-    steamAvatar: draft.steamAvatar ?? null,
-    steamAvatarFrame: draft.steamAvatarFrame ?? null,
-    steamProfileMeta: draft.steamProfileMeta ?? null,
+    steamAvatar: serializedSteamAvatar,
+    steamAvatarFrame: serializedSteamAvatarFrame,
+    steamProfileMeta: serializedSteamProfileMeta,
     updatedAt: Date.now(),
   };
 }
@@ -155,9 +198,58 @@ function deserializeDraftPayload(saved: SerializedDraft): {
   const createdObjectUrls: string[] = [];
 
   let bgUrl = saved.background.url ?? '';
-  if (saved.background.sourceType === 'file' && saved.background.localFile) {
+  if (saved.background.localFile) {
     bgUrl = URL.createObjectURL(saved.background.localFile);
     createdObjectUrls.push(bgUrl);
+  } else if (!bgUrl && saved.background.remoteUrl) {
+    bgUrl = saved.background.remoteUrl;
+  }
+
+  let steamAvatar = saved.steamAvatar ?? null;
+  if (steamAvatar) {
+    let gifUrl = steamAvatar.gifUrl || steamAvatar.remoteUrl || '';
+    let staticUrl = steamAvatar.staticUrl || '';
+    if (steamAvatar.localBlob) {
+      gifUrl = URL.createObjectURL(steamAvatar.localBlob);
+      createdObjectUrls.push(gifUrl);
+    }
+    if (steamAvatar.staticLocalBlob) {
+      staticUrl = URL.createObjectURL(steamAvatar.staticLocalBlob);
+      createdObjectUrls.push(staticUrl);
+    } else if (!staticUrl) {
+      staticUrl = gifUrl;
+    }
+    steamAvatar = { ...steamAvatar, gifUrl, staticUrl };
+  }
+
+  let steamAvatarFrame = saved.steamAvatarFrame ?? null;
+  if (steamAvatarFrame) {
+    let frameUrl = steamAvatarFrame.frameUrl || steamAvatarFrame.remoteUrl || '';
+    let staticUrl = steamAvatarFrame.staticUrl || '';
+    if (steamAvatarFrame.localBlob) {
+      frameUrl = URL.createObjectURL(steamAvatarFrame.localBlob);
+      createdObjectUrls.push(frameUrl);
+    }
+    if (steamAvatarFrame.staticLocalBlob) {
+      staticUrl = URL.createObjectURL(steamAvatarFrame.staticLocalBlob);
+      createdObjectUrls.push(staticUrl);
+    } else if (!staticUrl) {
+      staticUrl = frameUrl;
+    }
+    steamAvatarFrame = { ...steamAvatarFrame, frameUrl, staticUrl };
+  }
+
+  let steamProfileMeta = saved.steamProfileMeta ?? null;
+  if (steamProfileMeta?.badge) {
+    let iconUrl = steamProfileMeta.badge.iconUrl || steamProfileMeta.badge.remoteUrl || '';
+    if (steamProfileMeta.badge.localBlob) {
+      iconUrl = URL.createObjectURL(steamProfileMeta.badge.localBlob);
+      createdObjectUrls.push(iconUrl);
+    }
+    steamProfileMeta = {
+      ...steamProfileMeta,
+      badge: { ...steamProfileMeta.badge, iconUrl },
+    };
   }
 
   const restored: BuilderDraft = {
@@ -180,6 +272,7 @@ function deserializeDraftPayload(saved: SerializedDraft): {
     frameSettings: saved.frameSettings,
     effectSettings: saved.effectSettings,
     glitchSettings: saved.glitchSettings,
+    gifLoopSettings: saved.gifLoopSettings,
     showcases: saved.showcases?.map((sc) => ({
       ...sc,
       scene: deserializeZoneScene(sc.scene, createdObjectUrls)!,
@@ -187,9 +280,9 @@ function deserializeDraftPayload(saved: SerializedDraft): {
     secondaryScene: deserializeZoneScene(saved.secondaryScene, createdObjectUrls),
     avatarEnabled: saved.avatarEnabled,
     avatarScene: deserializeZoneScene(saved.avatarScene, createdObjectUrls),
-    steamAvatar: saved.steamAvatar ?? null,
-    steamAvatarFrame: saved.steamAvatarFrame ?? null,
-    steamProfileMeta: saved.steamProfileMeta ?? null,
+    steamAvatar,
+    steamAvatarFrame,
+    steamProfileMeta,
   };
 
   return { draft: restored, createdObjectUrls };

@@ -440,7 +440,7 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
     >
       {/* Authentic Steam Global Header (from header.css) */}
       {showSteamHeader && (
-        <header className="relative z-20 bg-[#171d25] px-4 text-[14px] shadow-[0_0_7px_rgba(0,0,0,0.65)]">
+        <header className="relative z-10 bg-[#171d25] px-4 text-[14px] shadow-[0_0_7px_rgba(0,0,0,0.65)]">
           <div className="mx-auto flex h-[104px] max-w-[940px] items-center justify-between gap-4">
             <div className="flex items-center gap-8 min-w-0">
               <div className="flex shrink-0 items-center text-[#c5c3c0] select-none">

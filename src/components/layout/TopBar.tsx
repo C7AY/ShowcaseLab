@@ -17,7 +17,7 @@ export function TopBar({
   const isPreview = activePage === 'preview';
 
   return (
-    <header className="sticky top-0 z-20 flex h-16 shrink-0 items-center justify-between gap-4 border-b border-white/[0.08] bg-[#151922]/90 px-4 sm:px-6 lg:px-8 backdrop-blur-md">
+    <header className="sticky top-0 z-30 flex h-16 shrink-0 items-center justify-between gap-4 border-b border-white/[0.08] bg-[#151922]/90 px-4 sm:px-6 lg:px-8 backdrop-blur-md">
       <div className="flex items-center gap-3 min-w-0">
         <button
           type="button"

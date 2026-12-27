@@ -23,6 +23,9 @@ export interface SteamProfileBadge {
   name: string;
   iconUrl: string;
   xp?: string;
+  /** Bundled offline blob restored from a project archive / IndexedDB */
+  localBlob?: Blob;
+  remoteUrl?: string;
 }
 
 export interface SteamProfileMeta {
@@ -70,6 +73,7 @@ export interface BackgroundState {
   isVideo: boolean;
   /** Stored only in memory and IndexedDB for zero-upload local files */
   localFile?: Blob;
+  remoteUrl?: string;
   naturalWidth: number;
   naturalHeight: number;
 }

@@ -9,7 +9,7 @@ import type {
   ShowcaseMode,
   WorkshopRows,
 } from '../types/builder';
-import { buildSteamMediaProxyUrl } from './steamProfileImport';
+import { buildSteamMediaProxyUrl, unwrapSteamMediaUrl } from './steamProfileImport';
 
 export interface ShareablePresetConfig {
   version: 1;
@@ -204,6 +204,65 @@ async function storeUniqueAssetBlob(
   return preferredKey;
 }
 
+async function fetchPackableAssetBlob(rawUrl: string): Promise<Blob | null> {
+  const url = (rawUrl || '').trim();
+  if (!url) return null;
+  if (url.startsWith('blob:') || url.startsWith('/api/')) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) {
+        const blob = await res.blob();
+        if (blob.size > 0) return blob;
+      }
+    } catch {
+      /* fallback below */
+    }
+    const unwrapped = unwrapSteamMediaUrl(url);
+    if (unwrapped && unwrapped !== url && /^https?:\/\//i.test(unwrapped)) {
+      try {
+        const directRes = await fetch(unwrapped);
+        if (directRes.ok) {
+          const blob = await directRes.blob();
+          if (blob.size > 0) return blob;
+        }
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+  if (/^https?:\/\//i.test(url)) {
+    try {
+      const directRes = await fetch(url);
+      if (directRes.ok) {
+        const blob = await directRes.blob();
+        if (blob.size > 0) return blob;
+      }
+    } catch {
+      /* fallback to server proxy */
+    }
+    try {
+      const proxyRes = await fetch(buildSteamMediaProxyUrl(url));
+      if (proxyRes.ok) {
+        const blob = await proxyRes.blob();
+        if (blob.size > 0) return blob;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function getPersistableRemoteUrl(rawUrl: string, fallbackRemoteUrl?: string): string {
+  if (fallbackRemoteUrl && !fallbackRemoteUrl.startsWith('blob:')) {
+    return fallbackRemoteUrl;
+  }
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed || trimmed.startsWith('blob:')) return '';
+  return trimmed;
+}
+
 async function packLayersForPackage(
   layers: CanvasLayer[],
   zip: JSZip,
@@ -281,10 +340,15 @@ export async function exportPresetPackageZip(
     hashKeys: new Map(),
   };
 
+  const persistBgUrl = getPersistableRemoteUrl(
+    draft.background.url,
+    draft.background.remoteUrl
+  );
   const bg: Record<string, unknown> = {
     sourceType: draft.background.sourceType,
     dbId: draft.background.dbId,
-    url: /^https?:\/\//i.test(draft.background.url) ? draft.background.url : '',
+    url: persistBgUrl,
+    remoteUrl: persistBgUrl || undefined,
     name: draft.background.name,
     mimeType: draft.background.mimeType,
     isVideo: draft.background.isVideo,
@@ -292,55 +356,36 @@ export async function exportPresetPackageZip(
     naturalHeight: draft.background.naturalHeight,
   };
 
-  if (draft.background.sourceType === 'file') {
+  if (draft.background.sourceType === 'file' || draft.background.localFile) {
     let bgBlob: Blob | undefined = draft.background.localFile;
     if (!bgBlob && draft.background.url.startsWith('blob:')) {
-      try {
-        const r = await fetch(draft.background.url);
-        bgBlob = await r.blob();
-      } catch {
-        bgBlob = undefined;
-      }
+      bgBlob = (await fetchPackableAssetBlob(draft.background.url)) ?? undefined;
     }
     if (bgBlob) {
-      const mimeType = draft.background.mimeType || bgBlob.type || (draft.background.isVideo ? 'video/mp4' : 'image/png');
+      const mimeType =
+        draft.background.mimeType ||
+        bgBlob.type ||
+        (draft.background.isVideo ? 'video/mp4' : 'image/png');
       const key = await storeUniqueAssetBlob(
         bgBlob,
         mimeType,
-        draft.background.name,
+        draft.background.name || 'background',
         'background',
         zip,
         assetMap,
         dedupe
       );
-      bg.url = '';
+      if (draft.background.sourceType === 'file') {
+        bg.url = '';
+      }
       bg._assetKey = key;
+      bg.mimeType = mimeType;
     }
-  } else if (/^https?:\/\//i.test(draft.background.url)) {
-    // Also save remote Steam/HTTP backgrounds locally into assets/ so the project ZIP
+  } else if (persistBgUrl) {
+    // Save remote Steam / proxy / HTTP backgrounds locally into assets/ so the project ZIP
     // is completely self-contained, while preserving sourceType/dbId/url for Steam links.
     options?.onProgress?.(88, 'Сохранение фона профиля в архив...');
-    let remoteBgBlob: Blob | null = null;
-    try {
-      const directRes = await fetch(draft.background.url);
-      if (directRes.ok) {
-        const candidate = await directRes.blob();
-        if (candidate.size > 0) remoteBgBlob = candidate;
-      }
-    } catch {
-      remoteBgBlob = null;
-    }
-    if (!remoteBgBlob) {
-      try {
-        const proxyRes = await fetch(buildSteamMediaProxyUrl(draft.background.url));
-        if (proxyRes.ok) {
-          const candidate = await proxyRes.blob();
-          if (candidate.size > 0) remoteBgBlob = candidate;
-        }
-      } catch {
-        remoteBgBlob = null;
-      }
-    }
+    const remoteBgBlob = await fetchPackableAssetBlob(persistBgUrl);
     if (remoteBgBlob) {
       const mimeType =
         draft.background.mimeType ||
@@ -358,6 +403,156 @@ export async function exportPresetPackageZip(
       bg._backupAssetKey = key;
       bg.mimeType = mimeType;
     }
+  }
+
+  // Pack Steam avatar, avatar frame, and profile badge locally so they never break on re-import
+  let packedSteamAvatar: Record<string, unknown> | null | undefined = undefined;
+  if (draft.steamAvatar) {
+    const { localBlob, staticLocalBlob, ...restAvatar } = draft.steamAvatar;
+    const remoteGifUrl = getPersistableRemoteUrl(
+      draft.steamAvatar.gifUrl,
+      draft.steamAvatar.remoteUrl
+    );
+    const packed: Record<string, unknown> = {
+      ...restAvatar,
+      gifUrl: remoteGifUrl,
+      remoteUrl: remoteGifUrl || undefined,
+      staticUrl: getPersistableRemoteUrl(draft.steamAvatar.staticUrl),
+    };
+    const avatarBlob =
+      localBlob ?? (await fetchPackableAssetBlob(draft.steamAvatar.gifUrl || remoteGifUrl));
+    if (avatarBlob) {
+      const mime = avatarBlob.type || 'image/gif';
+      const key = await storeUniqueAssetBlob(
+        avatarBlob,
+        mime,
+        draft.steamAvatar.name || 'steam-avatar',
+        'steam-avatar',
+        zip,
+        assetMap,
+        dedupe
+      );
+      packed._assetKey = key;
+      packed._assetMimeType = mime;
+    }
+    if (
+      draft.steamAvatar.staticUrl &&
+      draft.steamAvatar.staticUrl !== draft.steamAvatar.gifUrl
+    ) {
+      const stBlob =
+        staticLocalBlob ?? (await fetchPackableAssetBlob(draft.steamAvatar.staticUrl));
+      if (stBlob) {
+        const mime = stBlob.type || 'image/png';
+        const key = await storeUniqueAssetBlob(
+          stBlob,
+          mime,
+          `${draft.steamAvatar.name || 'steam-avatar'}-static`,
+          'steam-avatar-static',
+          zip,
+          assetMap,
+          dedupe
+        );
+        packed._staticAssetKey = key;
+        packed._staticAssetMimeType = mime;
+      }
+    }
+    packedSteamAvatar = packed;
+  } else if (draft.steamAvatar === null) {
+    packedSteamAvatar = null;
+  }
+
+  let packedSteamAvatarFrame: Record<string, unknown> | null | undefined = undefined;
+  if (draft.steamAvatarFrame) {
+    const { localBlob, staticLocalBlob, ...restFrame } = draft.steamAvatarFrame;
+    const remoteFrameUrl = getPersistableRemoteUrl(
+      draft.steamAvatarFrame.frameUrl,
+      draft.steamAvatarFrame.remoteUrl
+    );
+    const packed: Record<string, unknown> = {
+      ...restFrame,
+      frameUrl: remoteFrameUrl,
+      remoteUrl: remoteFrameUrl || undefined,
+      staticUrl: getPersistableRemoteUrl(draft.steamAvatarFrame.staticUrl),
+    };
+    const frameBlob =
+      localBlob ??
+      (await fetchPackableAssetBlob(draft.steamAvatarFrame.frameUrl || remoteFrameUrl));
+    if (frameBlob) {
+      const mime = frameBlob.type || 'image/png';
+      const key = await storeUniqueAssetBlob(
+        frameBlob,
+        mime,
+        draft.steamAvatarFrame.name || 'steam-avatar-frame',
+        'steam-avatar-frame',
+        zip,
+        assetMap,
+        dedupe
+      );
+      packed._assetKey = key;
+      packed._assetMimeType = mime;
+    }
+    if (
+      draft.steamAvatarFrame.staticUrl &&
+      draft.steamAvatarFrame.staticUrl !== draft.steamAvatarFrame.frameUrl
+    ) {
+      const stBlob =
+        staticLocalBlob ?? (await fetchPackableAssetBlob(draft.steamAvatarFrame.staticUrl));
+      if (stBlob) {
+        const mime = stBlob.type || 'image/png';
+        const key = await storeUniqueAssetBlob(
+          stBlob,
+          mime,
+          `${draft.steamAvatarFrame.name || 'steam-avatar-frame'}-static`,
+          'steam-avatar-frame-static',
+          zip,
+          assetMap,
+          dedupe
+        );
+        packed._staticAssetKey = key;
+        packed._staticAssetMimeType = mime;
+      }
+    }
+    packedSteamAvatarFrame = packed;
+  } else if (draft.steamAvatarFrame === null) {
+    packedSteamAvatarFrame = null;
+  }
+
+  let packedSteamProfileMeta: Record<string, unknown> | null | undefined = undefined;
+  if (draft.steamProfileMeta) {
+    const metaCopy: Record<string, unknown> = { ...draft.steamProfileMeta };
+    if (draft.steamProfileMeta.badge) {
+      const { localBlob, ...restBadge } = draft.steamProfileMeta.badge;
+      const remoteBadgeUrl = getPersistableRemoteUrl(
+        draft.steamProfileMeta.badge.iconUrl,
+        draft.steamProfileMeta.badge.remoteUrl
+      );
+      const packedBadge: Record<string, unknown> = {
+        ...restBadge,
+        iconUrl: remoteBadgeUrl,
+        remoteUrl: remoteBadgeUrl || undefined,
+      };
+      const badgeBlob =
+        localBlob ??
+        (await fetchPackableAssetBlob(draft.steamProfileMeta.badge.iconUrl || remoteBadgeUrl));
+      if (badgeBlob) {
+        const mime = badgeBlob.type || 'image/png';
+        const key = await storeUniqueAssetBlob(
+          badgeBlob,
+          mime,
+          draft.steamProfileMeta.badge.name || 'steam-badge',
+          'steam-badge',
+          zip,
+          assetMap,
+          dedupe
+        );
+        packedBadge._assetKey = key;
+        packedBadge._assetMimeType = mime;
+      }
+      metaCopy.badge = packedBadge;
+    }
+    packedSteamProfileMeta = metaCopy;
+  } else if (draft.steamProfileMeta === null) {
+    packedSteamProfileMeta = null;
   }
 
   // Pack showcases first and reuse their serialized layer arrays for legacy
@@ -443,9 +638,9 @@ export async function exportPresetPackageZip(
       secondaryScene,
       avatarEnabled: draft.avatarEnabled,
       avatarScene,
-      steamAvatar: draft.steamAvatar,
-      steamAvatarFrame: draft.steamAvatarFrame,
-      steamProfileMeta: draft.steamProfileMeta,
+      steamAvatar: packedSteamAvatar,
+      steamAvatarFrame: packedSteamAvatarFrame,
+      steamProfileMeta: packedSteamProfileMeta,
     },
   };
 
@@ -659,18 +854,37 @@ export async function importPresetPackageFile(file: File): Promise<{
   const assetMap = manifest.assetMap ?? {};
   const rawBg = (d.background ?? {}) as Record<string, unknown>;
   let background = rawBg as unknown as BuilderDraft['background'];
+  const bgRemoteUrl =
+    typeof rawBg.remoteUrl === 'string' && rawBg.remoteUrl
+      ? rawBg.remoteUrl
+      : typeof rawBg.url === 'string' && !rawBg.url.startsWith('blob:')
+      ? rawBg.url
+      : undefined;
 
-  if (typeof rawBg._assetKey === 'string' && assetMap[rawBg._assetKey]) {
-    const meta = assetMap[rawBg._assetKey];
+  const bgAssetKey =
+    typeof rawBg._assetKey === 'string' && assetMap[rawBg._assetKey]
+      ? rawBg._assetKey
+      : typeof rawBg._backupAssetKey === 'string' && assetMap[rawBg._backupAssetKey]
+      ? rawBg._backupAssetKey
+      : null;
+
+  if (bgAssetKey) {
+    const meta = assetMap[bgAssetKey];
     const entry = zip.file(meta.path);
     if (entry) {
       const ab = await entry.async('arraybuffer');
       const blob = new Blob([ab], { type: meta.mimeType });
       const url = URL.createObjectURL(blob);
       createdObjectUrls.push(url);
+      const srcType =
+        rawBg.sourceType === 'db' || rawBg.sourceType === 'url'
+          ? rawBg.sourceType
+          : 'file';
       background = {
-        sourceType: 'file',
+        sourceType: srcType,
+        dbId: typeof rawBg.dbId === 'string' ? rawBg.dbId : undefined,
         url,
+        remoteUrl: bgRemoteUrl,
         name: meta.name || String(rawBg.name || 'Фон из пакета'),
         mimeType: meta.mimeType,
         isVideo: Boolean(rawBg.isVideo),
@@ -679,33 +893,34 @@ export async function importPresetPackageFile(file: File): Promise<{
         naturalHeight: Number(rawBg.naturalHeight) || 1080,
       };
     }
-  } else if (
-    typeof rawBg._backupAssetKey === 'string' &&
-    assetMap[rawBg._backupAssetKey] &&
-    !rawBg.url
-  ) {
-    // Offline fallback if a previously remote Steam background has no URL saved
-    const meta = assetMap[rawBg._backupAssetKey];
-    const entry = zip.file(meta.path);
-    if (entry) {
-      const ab = await entry.async('arraybuffer');
-      const blob = new Blob([ab], { type: meta.mimeType });
-      const url = URL.createObjectURL(blob);
-      createdObjectUrls.push(url);
-      background = {
-        sourceType: 'file',
-        url,
-        name: meta.name || String(rawBg.name || 'Фон из пакета'),
-        mimeType: meta.mimeType,
-        isVideo: Boolean(rawBg.isVideo),
-        localFile: blob,
-        naturalWidth: Number(rawBg.naturalWidth) || 1920,
-        naturalHeight: Number(rawBg.naturalHeight) || 1080,
-      };
-    }
+  } else if (bgRemoteUrl) {
+    background = {
+      ...background,
+      url: bgRemoteUrl,
+      remoteUrl: bgRemoteUrl,
+    };
   }
 
   const assetCache = new Map<string, { blob: Blob; url: string }>();
+  const readPackagedAsset = async (
+    key: unknown,
+    fallbackMime = 'image/png'
+  ): Promise<{ blob: Blob; url: string } | null> => {
+    if (typeof key !== 'string' || !assetMap[key]) return null;
+    const cached = assetCache.get(key);
+    if (cached) return cached;
+    const meta = assetMap[key];
+    const entry = zip.file(meta.path);
+    if (!entry) return null;
+    const ab = await entry.async('arraybuffer');
+    const blob = new Blob([ab], { type: meta.mimeType || fallbackMime });
+    const url = URL.createObjectURL(blob);
+    createdObjectUrls.push(url);
+    const value = { blob, url };
+    assetCache.set(key, value);
+    return value;
+  };
+
   const primaryLayers = await restoreLayersFromPackage(d.layers, zip, assetMap, createdObjectUrls, assetCache);
 
   let secondaryScene = d.secondaryScene as BuilderDraft['secondaryScene'];
@@ -737,6 +952,98 @@ export async function importPresetPackageFile(file: File): Promise<{
     );
   }
 
+  // Restore bundled Steam avatar, avatar frame, and profile badge blobs
+  let steamAvatar = (d.steamAvatar ?? null) as BuilderDraft['steamAvatar'];
+  if (d.steamAvatar && typeof d.steamAvatar === 'object') {
+    const rawAv = { ...(d.steamAvatar as Record<string, unknown>) };
+    const mainAsset = await readPackagedAsset(rawAv._assetKey, String(rawAv._assetMimeType || 'image/gif'));
+    const staticAsset = await readPackagedAsset(
+      rawAv._staticAssetKey,
+      String(rawAv._staticAssetMimeType || 'image/png')
+    );
+    delete rawAv._assetKey;
+    delete rawAv._assetMimeType;
+    delete rawAv._staticAssetKey;
+    delete rawAv._staticAssetMimeType;
+    const remoteUrl =
+      typeof rawAv.remoteUrl === 'string' && rawAv.remoteUrl
+        ? rawAv.remoteUrl
+        : typeof rawAv.gifUrl === 'string' && !rawAv.gifUrl.startsWith('blob:')
+        ? rawAv.gifUrl
+        : undefined;
+    steamAvatar = {
+      ...(rawAv as unknown as NonNullable<BuilderDraft['steamAvatar']>),
+      gifUrl: mainAsset ? mainAsset.url : remoteUrl || String(rawAv.gifUrl || ''),
+      staticUrl: staticAsset
+        ? staticAsset.url
+        : mainAsset
+        ? mainAsset.url
+        : String(rawAv.staticUrl || remoteUrl || ''),
+      localBlob: mainAsset?.blob,
+      staticLocalBlob: staticAsset?.blob,
+      remoteUrl,
+    };
+  }
+
+  let steamAvatarFrame = (d.steamAvatarFrame ?? null) as BuilderDraft['steamAvatarFrame'];
+  if (d.steamAvatarFrame && typeof d.steamAvatarFrame === 'object') {
+    const rawFr = { ...(d.steamAvatarFrame as Record<string, unknown>) };
+    const mainAsset = await readPackagedAsset(rawFr._assetKey, String(rawFr._assetMimeType || 'image/png'));
+    const staticAsset = await readPackagedAsset(
+      rawFr._staticAssetKey,
+      String(rawFr._staticAssetMimeType || 'image/png')
+    );
+    delete rawFr._assetKey;
+    delete rawFr._assetMimeType;
+    delete rawFr._staticAssetKey;
+    delete rawFr._staticAssetMimeType;
+    const remoteUrl =
+      typeof rawFr.remoteUrl === 'string' && rawFr.remoteUrl
+        ? rawFr.remoteUrl
+        : typeof rawFr.frameUrl === 'string' && !rawFr.frameUrl.startsWith('blob:')
+        ? rawFr.frameUrl
+        : undefined;
+    steamAvatarFrame = {
+      ...(rawFr as unknown as NonNullable<BuilderDraft['steamAvatarFrame']>),
+      frameUrl: mainAsset ? mainAsset.url : remoteUrl || String(rawFr.frameUrl || ''),
+      staticUrl: staticAsset
+        ? staticAsset.url
+        : mainAsset
+        ? mainAsset.url
+        : String(rawFr.staticUrl || remoteUrl || ''),
+      localBlob: mainAsset?.blob,
+      staticLocalBlob: staticAsset?.blob,
+      remoteUrl,
+    };
+  }
+
+  let steamProfileMeta = (d.steamProfileMeta ?? null) as BuilderDraft['steamProfileMeta'];
+  if (d.steamProfileMeta && typeof d.steamProfileMeta === 'object') {
+    const rawMeta = { ...(d.steamProfileMeta as Record<string, unknown>) };
+    if (rawMeta.badge && typeof rawMeta.badge === 'object') {
+      const rawBadge = { ...(rawMeta.badge as Record<string, unknown>) };
+      const badgeAsset = await readPackagedAsset(
+        rawBadge._assetKey,
+        String(rawBadge._assetMimeType || 'image/png')
+      );
+      delete rawBadge._assetKey;
+      delete rawBadge._assetMimeType;
+      const remoteUrl =
+        typeof rawBadge.remoteUrl === 'string' && rawBadge.remoteUrl
+          ? rawBadge.remoteUrl
+          : typeof rawBadge.iconUrl === 'string' && !rawBadge.iconUrl.startsWith('blob:')
+          ? rawBadge.iconUrl
+          : undefined;
+      rawMeta.badge = {
+        ...rawBadge,
+        iconUrl: badgeAsset ? badgeAsset.url : remoteUrl || String(rawBadge.iconUrl || ''),
+        localBlob: badgeAsset?.blob,
+        remoteUrl,
+      };
+    }
+    steamProfileMeta = rawMeta as unknown as BuilderDraft['steamProfileMeta'];
+  }
+
   return {
     name: manifest.name || file.name,
     author: manifest.author || 'Сообщество',
@@ -763,9 +1070,9 @@ export async function importPresetPackageFile(file: File): Promise<{
       secondaryScene,
       avatarEnabled: d.avatarEnabled as boolean | undefined,
       avatarScene,
-      steamAvatar: d.steamAvatar as BuilderDraft['steamAvatar'],
-      steamAvatarFrame: d.steamAvatarFrame as BuilderDraft['steamAvatarFrame'],
-      steamProfileMeta: d.steamProfileMeta as BuilderDraft['steamProfileMeta'],
+      steamAvatar,
+      steamAvatarFrame,
+      steamProfileMeta,
     },
   };
 }

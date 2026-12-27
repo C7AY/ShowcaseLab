@@ -8,6 +8,10 @@ export interface SteamAvatarChoice {
   pricePoints: number;
   pointsShopUrl: string;
   game?: string;
+  /** Bundled offline blob restored from a project archive / IndexedDB */
+  localBlob?: Blob;
+  staticLocalBlob?: Blob;
+  remoteUrl?: string;
 }
 
 const STEAM_CDN = 'https://shared.akamai.steamstatic.com/community_assets/images/items';
@@ -126,6 +130,10 @@ export interface SteamAvatarFrameChoice {
   pricePoints: number;
   pointsShopUrl: string;
   game?: string;
+  /** Bundled offline blob restored from a project archive / IndexedDB */
+  localBlob?: Blob;
+  staticLocalBlob?: Blob;
+  remoteUrl?: string;
 }
 
 function mapAvatarFrameItem(item: RawRewardItem): SteamAvatarFrameChoice | null {
