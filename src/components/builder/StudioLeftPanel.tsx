@@ -343,20 +343,20 @@ export function StudioLeftPanel({
   const parsedSteamUrl = extractSteamPointsShopUrl(
     searchQuery.trim().startsWith('http')
       ? searchQuery.trim()
-      : background.sourceType === 'url'
-        ? background.url
-        : ''
+      : background.remoteUrl || (background.sourceType === 'url' ? background.url : '')
   );
 
   const steamBuyUrl =
+    background.pointsShopUrl ||
     parsedSteamUrl.pointsShopUrl ||
     selectedDbBackground?.pointsShopUrl ||
     'https://store.steampowered.com/points/shop/c/backgrounds';
 
   const steamMarketUrl =
-    selectedDbBackground && selectedDbBackground.marketable !== false
+    background.marketUrl ||
+    (selectedDbBackground && selectedDbBackground.marketable !== false
       ? selectedDbBackground.marketUrl
-      : null;
+      : null);
 
   const currentGlitchLabel =
     GLITCH_MODES.find((m) => m.id === glitchSettings.mode)?.label ?? 'Выкл';

@@ -45,7 +45,7 @@ export const NAVIGATION_ITEMS: NavItem[] = [
   },
   {
     id: 'preview',
-    label: 'Превью профиля',
+    label: 'Предпросмотр профиля',
     description: 'Полноэкранный макет профиля Steam',
     icon: Eye,
   },

@@ -74,6 +74,8 @@ export interface BackgroundState {
   /** Stored only in memory and IndexedDB for zero-upload local files */
   localFile?: Blob;
   remoteUrl?: string;
+  pointsShopUrl?: string;
+  marketUrl?: string;
   naturalWidth: number;
   naturalHeight: number;
 }

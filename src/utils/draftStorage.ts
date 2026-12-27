@@ -113,6 +113,8 @@ function serializeDraftPayload(draft: BuilderDraft): SerializedDraft {
         ? undefined
         : draft.background.url,
     remoteUrl: draft.background.remoteUrl,
+    pointsShopUrl: draft.background.pointsShopUrl,
+    marketUrl: draft.background.marketUrl,
     name: draft.background.name,
     mimeType: draft.background.mimeType,
     isVideo: draft.background.isVideo,

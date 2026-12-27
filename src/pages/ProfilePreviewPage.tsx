@@ -708,7 +708,7 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
                     >
                       <span className="truncate">{showcaseTitle}</span>
                       <span className="shrink-0 font-mono text-[11px] text-[#c4c4c4]/80">
-                        Своё превью
+                        Свой предпросмотр
                       </span>
                     </div>
                   )}
@@ -1315,7 +1315,7 @@ export function ProfilePreviewPage({ onNavigate }: ProfilePreviewPageProps) {
             <span>Точный макет Steam · 976 px · Синхронизация с Конструктором</span>
           </div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-white sm:text-3xl">
-            Превью профиля Steam
+            Предпросмотр профиля Steam
           </h1>
         </div>
 

@@ -769,7 +769,7 @@ export function SteamAvatarsSection({
                     type="button"
                     onClick={() => onSelectAvatar(item)}
                     className="block w-full text-left cursor-pointer"
-                    title={`Применить «${item.name}» в превью профиля`}
+                    title={`Применить «${item.name}» в предпросмотр профиля`}
                   >
                     <div className="relative aspect-square w-full overflow-hidden bg-[#0d0d0f]">
                       {brokenIds[item.id] ? (
@@ -830,7 +830,7 @@ export function SteamAvatarsSection({
                     type="button"
                     onClick={() => onSelectAvatarFrame?.(item)}
                     className="block w-full text-left cursor-pointer"
-                    title={`Применить рамку «${item.name}» в превью профиля`}
+                    title={`Применить рамку «${item.name}» в предпросмотр профиля`}
                   >
                     <div className="relative flex aspect-square w-full items-center justify-center overflow-hidden bg-[#0d0d0f] p-1.5">
                       {selectedAvatar?.gifUrl && (

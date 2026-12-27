@@ -158,6 +158,8 @@ interface BuilderCanvasProps {
   onChangeEffectSettings?: (patch: Partial<EffectSettings>) => void;
   onDropImageFiles?: (files: File[], target?: CanvasFileDropTarget) => void;
   onFileDragActiveChange?: (active: boolean) => void;
+  steamAvatarUrl?: string | null;
+  steamAvatarFrameUrl?: string | null;
 }
 
 const SNAP_THRESHOLD = 8;
@@ -1070,8 +1072,12 @@ export function BuilderCanvas({
   onChangeEffectSettings,
   onDropImageFiles,
   onFileDragActiveChange,
+  steamAvatarUrl = null,
+  steamAvatarFrameUrl = null,
 }: BuilderCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const steamAvatarImg = useLoadedImage(steamAvatarUrl, false);
+  const steamAvatarFrameImg = useLoadedImage(steamAvatarFrameUrl, false);
   const [containerSize, setContainerSize] = useState({ width: 720, height: 540 });
   const nodeMapRef = useRef<Map<string, Konva.Node>>(new Map());
   const imageMapRef = useRef<Map<string, HTMLImageElement>>(new Map());
@@ -1842,8 +1848,13 @@ export function BuilderCanvas({
       ? focusRowBands[focusRowIndex]
       : null;
 
-  const focusPaddingX = 36;
-  const focusPaddingY = activeRowBand ? 28 : 20;
+  const focusPaddingX =
+    activeZoneId === 'avatar' && steamAvatarFrameUrl ? 44 : 36;
+  const focusPaddingY = activeRowBand
+    ? 28
+    : activeZoneId === 'avatar' && steamAvatarFrameUrl
+    ? 34
+    : 20;
   const focusYMin = activeRowBand ? activeRowBand.minY : bounds.y;
   const focusYMax = activeRowBand ? activeRowBand.maxY : bounds.y + bounds.height;
   const focusBox = {
@@ -2371,6 +2382,38 @@ export function BuilderCanvas({
                     onSelect={onSelectZone}
                   />
                 ))}
+              </Layer>
+            )}
+
+            {/* Non-export Steam avatar & frame preview on the 184×184 Avatar slot */}
+            {(steamAvatarImg || steamAvatarFrameImg) && (
+              <Layer name="steam-avatar-preview-layer" listening={false}>
+                {steamAvatarImg &&
+                  (activeZoneId === 'avatar' ||
+                    inactiveZones.some((z) => z.id === 'avatar') ||
+                    showSteamProfileOverlay) && (
+                    <KonvaImage
+                      image={steamAvatarImg}
+                      x={STEAM_GRID.AVATAR_X}
+                      y={STEAM_GRID.AVATAR_Y}
+                      width={STEAM_GRID.AVATAR_SIZE}
+                      height={STEAM_GRID.AVATAR_SIZE}
+                      listening={false}
+                    />
+                  )}
+                {steamAvatarFrameImg &&
+                  (activeZoneId === 'avatar' ||
+                    inactiveZones.some((z) => z.id === 'avatar') ||
+                    showSteamProfileOverlay) && (
+                    <KonvaImage
+                      image={steamAvatarFrameImg}
+                      x={STEAM_GRID.AVATAR_X - STEAM_GRID.AVATAR_SIZE * 0.11}
+                      y={STEAM_GRID.AVATAR_Y - STEAM_GRID.AVATAR_SIZE * 0.11}
+                      width={STEAM_GRID.AVATAR_SIZE * 1.22}
+                      height={STEAM_GRID.AVATAR_SIZE * 1.22}
+                      listening={false}
+                    />
+                  )}
               </Layer>
             )}
 

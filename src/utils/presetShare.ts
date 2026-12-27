@@ -349,6 +349,8 @@ export async function exportPresetPackageZip(
     dbId: draft.background.dbId,
     url: persistBgUrl,
     remoteUrl: persistBgUrl || undefined,
+    pointsShopUrl: draft.background.pointsShopUrl || undefined,
+    marketUrl: draft.background.marketUrl || undefined,
     name: draft.background.name,
     mimeType: draft.background.mimeType,
     isVideo: draft.background.isVideo,
@@ -885,6 +887,14 @@ export async function importPresetPackageFile(file: File): Promise<{
         dbId: typeof rawBg.dbId === 'string' ? rawBg.dbId : undefined,
         url,
         remoteUrl: bgRemoteUrl,
+        pointsShopUrl:
+          typeof rawBg.pointsShopUrl === 'string' && rawBg.pointsShopUrl
+            ? rawBg.pointsShopUrl
+            : undefined,
+        marketUrl:
+          typeof rawBg.marketUrl === 'string' && rawBg.marketUrl
+            ? rawBg.marketUrl
+            : undefined,
         name: meta.name || String(rawBg.name || 'Фон из пакета'),
         mimeType: meta.mimeType,
         isVideo: Boolean(rawBg.isVideo),

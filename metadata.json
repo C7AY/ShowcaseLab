@@ -1,0 +1,6 @@
+{
+  "name": "ShowCaseLab — Конструктор профилей Steam",
+  "description": "Бесплатный клиентский конструктор оформления профилей Steam: редактор витрин, нарезка GIF, сжатие под 5 МБ, превью профиля и галерея пресетов.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

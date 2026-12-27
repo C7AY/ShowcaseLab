@@ -705,6 +705,152 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
   const [isCanvasFileDragActive, setIsCanvasFileDragActive] = useState(false);
   const projectFileInputRef = useRef<HTMLInputElement | null>(null);
   const projectDragDepthRef = useRef(0);
+  const resolvedSteamLookupKeysRef = useRef<Set<string>>(new Set());
+
+  // Automatically resolve exact Steam Points Shop (/reward/<defid>) & Market links into UI state
+  // (using remoteUrl when active URL is a local blob from an imported .zip project).
+  useEffect(() => {
+    const bgMediaUrl = background.remoteUrl || background.url;
+    const bgUnwrapped = unwrapSteamMediaUrl(bgMediaUrl);
+    const bgShopInfo = extractSteamPointsShopInfo(bgMediaUrl);
+    const bgHasReward = Boolean(
+      background.pointsShopUrl && /\/reward\/\d+/i.test(background.pointsShopUrl)
+    );
+    const bgNeedsResolve =
+      Boolean(bgMediaUrl) &&
+      bgShopInfo.appid > 0 &&
+      /\/images\/items\/\d+\//i.test(bgUnwrapped) &&
+      (!bgHasReward || isGenericSteamBackgroundName(background.name));
+    const bgLookupKey = `bg:${bgUnwrapped}`;
+
+    if (bgNeedsResolve && !resolvedSteamLookupKeysRef.current.has(bgLookupKey)) {
+      resolvedSteamLookupKeysRef.current.add(bgLookupKey);
+      let cancelled = false;
+      void lookupSteamRewardByMediaUrl(bgMediaUrl, 'background').then((res) => {
+        if (cancelled) return;
+        const resolvedAppId = res?.item?.appid || res?.appid || bgShopInfo.appid;
+        const nextPointsShopUrl = res?.item?.pointsShopUrl
+          ? res.item.pointsShopUrl
+          : resolvedAppId > 0
+          ? `https://store.steampowered.com/points/shop/app/${resolvedAppId}`
+          : '';
+        setBackground((prev) => {
+          const prevMedia = unwrapSteamMediaUrl(prev.remoteUrl || prev.url);
+          if (prevMedia !== bgUnwrapped) return prev;
+          const nextName = res?.item?.name || prev.name;
+          const nextMarketUrl = buildAccurateSteamBackgroundMarketUrl(
+            nextName,
+            res?.item?.game
+          );
+          const finalPointsShopUrl =
+            nextPointsShopUrl &&
+            (/\/reward\/\d+/i.test(nextPointsShopUrl) ||
+              !(prev.pointsShopUrl && /\/reward\/\d+/i.test(prev.pointsShopUrl)))
+              ? nextPointsShopUrl
+              : prev.pointsShopUrl;
+          if (
+            prev.name === nextName &&
+            prev.pointsShopUrl === finalPointsShopUrl &&
+            prev.marketUrl === nextMarketUrl
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            name: nextName,
+            pointsShopUrl: finalPointsShopUrl || undefined,
+            marketUrl: nextMarketUrl || undefined,
+          };
+        });
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+    return undefined;
+  }, [background.url, background.remoteUrl, background.name, background.pointsShopUrl]);
+
+  useEffect(() => {
+    if (!steamAvatar) return undefined;
+    const avMediaUrl = steamAvatar.remoteUrl || steamAvatar.gifUrl;
+    const avUnwrapped = unwrapSteamMediaUrl(avMediaUrl);
+    const avHasReward = Boolean(
+      steamAvatar.pointsShopUrl && /\/reward\/\d+/i.test(steamAvatar.pointsShopUrl)
+    );
+    if (avHasReward || !/\/images\/items\/\d+\//i.test(avUnwrapped)) return undefined;
+    const avLookupKey = `av:${avUnwrapped}`;
+    if (resolvedSteamLookupKeysRef.current.has(avLookupKey)) return undefined;
+    resolvedSteamLookupKeysRef.current.add(avLookupKey);
+    let cancelled = false;
+    void lookupSteamRewardByMediaUrl(avMediaUrl, 'avatar').then((res) => {
+      if (cancelled || !res?.item) return;
+      const item = res.item;
+      setSteamAvatar((prev) => {
+        if (!prev) return prev;
+        if (unwrapSteamMediaUrl(prev.remoteUrl || prev.gifUrl) !== avUnwrapped) return prev;
+        if (
+          prev.pointsShopUrl === item.pointsShopUrl &&
+          prev.appid === item.appid &&
+          prev.defid === item.defid &&
+          (!item.name || prev.name === item.name)
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          appid: item.appid,
+          defid: item.defid,
+          name: item.name || prev.name,
+          game: item.game || prev.game,
+          pointsShopUrl: item.pointsShopUrl,
+        };
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [steamAvatar]);
+
+  useEffect(() => {
+    if (!steamAvatarFrame) return undefined;
+    const frMediaUrl = steamAvatarFrame.remoteUrl || steamAvatarFrame.frameUrl;
+    const frUnwrapped = unwrapSteamMediaUrl(frMediaUrl);
+    const frHasReward = Boolean(
+      steamAvatarFrame.pointsShopUrl && /\/reward\/\d+/i.test(steamAvatarFrame.pointsShopUrl)
+    );
+    if (frHasReward || !/\/images\/items\/\d+\//i.test(frUnwrapped)) return undefined;
+    const frLookupKey = `fr:${frUnwrapped}`;
+    if (resolvedSteamLookupKeysRef.current.has(frLookupKey)) return undefined;
+    resolvedSteamLookupKeysRef.current.add(frLookupKey);
+    let cancelled = false;
+    void lookupSteamRewardByMediaUrl(frMediaUrl, 'frame').then((res) => {
+      if (cancelled || !res?.item) return;
+      const item = res.item;
+      setSteamAvatarFrame((prev) => {
+        if (!prev) return prev;
+        if (unwrapSteamMediaUrl(prev.remoteUrl || prev.frameUrl) !== frUnwrapped) return prev;
+        if (
+          prev.pointsShopUrl === item.pointsShopUrl &&
+          prev.appid === item.appid &&
+          prev.defid === item.defid &&
+          (!item.name || prev.name === item.name)
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          appid: item.appid,
+          defid: item.defid,
+          name: item.name || prev.name,
+          game: item.game || prev.game,
+          pointsShopUrl: item.pointsShopUrl,
+        };
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [steamAvatarFrame]);
 
   // Detect exact loop duration of the animated Steam / uploaded background video
   useEffect(() => {
@@ -2942,50 +3088,67 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
     }));
 
     onProgress(5, 'Уточнение ссылок Steam...');
-    const bgShopInfo = extractSteamPointsShopInfo(background.url);
+    const bgMediaUrl = background.remoteUrl || background.url;
+    const avMediaUrl = steamAvatar?.remoteUrl || steamAvatar?.gifUrl || '';
+    const frMediaUrl = steamAvatarFrame?.remoteUrl || steamAvatarFrame?.frameUrl || '';
+    const bgShopInfo = extractSteamPointsShopInfo(bgMediaUrl);
+    const bgHasRewardUrl = Boolean(
+      background.pointsShopUrl && /\/reward\/\d+/i.test(background.pointsShopUrl)
+    );
     const avNeedLookup =
-      Boolean(steamAvatar?.gifUrl) &&
+      Boolean(avMediaUrl) &&
       !(steamAvatar?.pointsShopUrl && /\/reward\/\d+/i.test(steamAvatar.pointsShopUrl)) &&
-      /\/images\/items\/\d+\//i.test(unwrapSteamMediaUrl(steamAvatar?.gifUrl || ''));
+      /\/images\/items\/\d+\//i.test(unwrapSteamMediaUrl(avMediaUrl));
     const frNeedLookup =
-      Boolean(steamAvatarFrame?.frameUrl) &&
+      Boolean(frMediaUrl) &&
       !(
         steamAvatarFrame?.pointsShopUrl &&
         /\/reward\/\d+/i.test(steamAvatarFrame.pointsShopUrl)
       ) &&
-      /\/images\/items\/\d+\//i.test(unwrapSteamMediaUrl(steamAvatarFrame?.frameUrl || ''));
+      /\/images\/items\/\d+\//i.test(unwrapSteamMediaUrl(frMediaUrl));
     const bgNeedLookup =
-      Boolean(background.url) &&
+      Boolean(bgMediaUrl) &&
       bgShopInfo.appid > 0 &&
-      isGenericSteamBackgroundName(background.name);
+      /\/images\/items\/\d+\//i.test(unwrapSteamMediaUrl(bgMediaUrl)) &&
+      (!bgHasRewardUrl || isGenericSteamBackgroundName(background.name));
 
     const [bgLookup, avLookup, frLookup] = await Promise.all([
       bgNeedLookup
-        ? lookupSteamRewardByMediaUrl(background.url, 'background')
+        ? lookupSteamRewardByMediaUrl(bgMediaUrl, 'background')
         : Promise.resolve(null),
       avNeedLookup && steamAvatar
-        ? lookupSteamRewardByMediaUrl(steamAvatar.gifUrl, 'avatar')
+        ? lookupSteamRewardByMediaUrl(avMediaUrl, 'avatar')
         : Promise.resolve(null),
       frNeedLookup && steamAvatarFrame
-        ? lookupSteamRewardByMediaUrl(steamAvatarFrame.frameUrl, 'frame')
+        ? lookupSteamRewardByMediaUrl(frMediaUrl, 'frame')
         : Promise.resolve(null),
     ]);
 
     const resolvedBgAppId = bgLookup?.item?.appid || bgLookup?.appid || bgShopInfo.appid;
     const resolvedBgName = bgLookup?.item?.name || background.name;
-    const resolvedBackground: BackgroundState =
-      resolvedBgName !== background.name
-        ? { ...background, name: resolvedBgName }
-        : background;
     const resolvedBgPointsShopUrl = bgLookup?.item?.pointsShopUrl
       ? bgLookup.item.pointsShopUrl
-      : resolvedBgAppId > 0
-      ? `https://store.steampowered.com/points/shop/app/${resolvedBgAppId}`
-      : '';
-    const resolvedBgMarketUrl = buildAccurateSteamBackgroundMarketUrl(
-      resolvedBgName,
-      bgLookup?.item?.game
-    );
+      : bgHasRewardUrl && background.pointsShopUrl
+      ? background.pointsShopUrl
+      : background.pointsShopUrl ||
+        (resolvedBgAppId > 0
+          ? `https://store.steampowered.com/points/shop/app/${resolvedBgAppId}`
+          : '');
+    const resolvedBgMarketUrl =
+      bgLookup?.item?.name || isGenericSteamBackgroundName(background.name) || !background.marketUrl
+        ? buildAccurateSteamBackgroundMarketUrl(resolvedBgName, bgLookup?.item?.game)
+        : background.marketUrl;
+    const resolvedBackground: BackgroundState =
+      resolvedBgName !== background.name ||
+      resolvedBgPointsShopUrl !== (background.pointsShopUrl || '') ||
+      resolvedBgMarketUrl !== (background.marketUrl || '')
+        ? {
+            ...background,
+            name: resolvedBgName,
+            pointsShopUrl: resolvedBgPointsShopUrl || undefined,
+            marketUrl: resolvedBgMarketUrl || undefined,
+          }
+        : background;
 
     const resolvedSteamAvatar =
       steamAvatar && avLookup?.item
@@ -4409,6 +4572,8 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
             showSteamProfileOverlay={showSteamProfileOverlay}
             steamProfileName={steamProfileMeta?.personaName}
             steamProfileLevel={steamProfileMeta?.level ?? null}
+            steamAvatarUrl={steamAvatar?.gifUrl || null}
+            steamAvatarFrameUrl={steamAvatarFrame?.frameUrl || null}
             viewMode={viewMode}
             focusRowIndex={activeShowcase.mode === 'workshop' ? focusRowIndex : null}
             showcaseHeight={activeShowcase.height}
