@@ -1,5 +1,7 @@
+import { useState } from 'react';
 import { Pipette } from 'lucide-react';
 import { PRESET_COLORS_13 } from '../../data/palette';
+import { InlineColorPicker } from './InlineColorPicker';
 
 interface ColorPalette14Props {
   label: string;
@@ -8,38 +10,37 @@ interface ColorPalette14Props {
 }
 
 /**
- * 14-square reference color palette: cell 1 is an eyedropper color picker,
+ * 14-square reference color palette: cell 1 toggles an inline HSV/HEX picker,
  * cells 2-14 are vivid presets inside a clean obsidian container.
  */
 export function ColorPalette14({ label, value, onChange }: ColorPalette14Props) {
   const normalized = value.toLowerCase();
+  const [pickerOpen, setPickerOpen] = useState(false);
 
   return (
     <div className="space-y-2">
       <span className="block text-xs font-medium text-[#d4d4d8]">{label}</span>
       <div className="rounded-xl bg-[#111113] p-2.5 border border-white/[0.06]">
         <div className="grid grid-cols-5 gap-2">
-          <label
-            title="Свой цвет (пипетка)"
-            className="relative flex aspect-square cursor-pointer items-center justify-center rounded-lg border border-white/[0.15] transition-transform hover:scale-[1.04] overflow-hidden"
+          <button
+            type="button"
+            title="Свой цвет (палитра)"
+            aria-label={`${label} — свой цвет`}
+            onClick={() => setPickerOpen((o) => !o)}
+            className={`relative flex aspect-square cursor-pointer items-center justify-center rounded-lg border transition-transform hover:scale-[1.04] overflow-hidden ${
+              pickerOpen ? 'border-white ring-2 ring-white/40' : 'border-white/[0.15]'
+            }`}
             style={{
               backgroundImage:
                 'repeating-linear-gradient(135deg, #27272a 0px, #27272a 4px, #1f1f22 4px, #1f1f22 8px)',
             }}
           >
-            <input
-              type="color"
-              aria-label={`${label} — свой цвет`}
-              value={value}
-              onChange={(e) => onChange(e.target.value)}
-              className="sr-only"
-            />
             <span
-              className="absolute inset-0 opacity-30"
+              className="absolute inset-0 opacity-35"
               style={{ backgroundColor: value }}
             />
             <Pipette className="relative z-10 h-3.5 w-3.5 text-white drop-shadow" />
-          </label>
+          </button>
 
           {PRESET_COLORS_13.map((preset) => {
             const isSelected = normalized === preset.hex.toLowerCase();
@@ -60,6 +61,14 @@ export function ColorPalette14({ label, value, onChange }: ColorPalette14Props) 
             );
           })}
         </div>
+
+        {pickerOpen && (
+          <InlineColorPicker
+            value={value}
+            onChange={onChange}
+            onClose={() => setPickerOpen(false)}
+          />
+        )}
       </div>
     </div>
   );

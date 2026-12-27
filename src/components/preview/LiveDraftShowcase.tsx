@@ -27,7 +27,7 @@ import {
   getCharAnimTransform,
 } from '../../utils/studioEffects';
 import {
-  getGifFrameAtTime,
+  getSyncedGifFrameAtTime,
   isLikelyGifUrl,
   loadAnimatedGif,
   type CachedAnimatedGif,
@@ -381,7 +381,7 @@ export function LiveDraftShowcase({
               renderH,
               glitchSettings.mode,
               glitchSettings.strength,
-              timeSec
+              timeSec * Math.max(0.2, Math.min(3, glitchSettings.speed ?? 1))
             );
             gCtx.save();
             gCtx.scale(dpr, dpr);
@@ -407,7 +407,15 @@ export function LiveDraftShowcase({
               const ly = layer.y - bounds.y;
               if (layer.type === 'image') {
                 const gif = media.layerGifs.get(layer.id);
-                const img = gif ? getGifFrameAtTime(gif, timeSec) : media.layerImgs.get(layer.id);
+                let maxCycleMs = gif?.totalDurationMs ?? 0;
+                if (gif && media.layerGifs.size > 1) {
+                  for (const g of media.layerGifs.values()) {
+                    if (g.totalDurationMs > maxCycleMs) maxCycleMs = g.totalDurationMs;
+                  }
+                }
+                const img = gif
+                  ? getSyncedGifFrameAtTime(gif, timeSec * 1000, maxCycleMs)
+                  : media.layerImgs.get(layer.id);
                 const im = layer as ImageLayer;
                 if (img) {
                   gCtx.translate(lx, ly);
@@ -440,7 +448,7 @@ export function LiveDraftShowcase({
               renderH,
               glitchSettings.mode,
               glitchSettings.strength,
-              timeSec
+              timeSec * Math.max(0.2, Math.min(3, glitchSettings.speed ?? 1))
             );
             gCtx.save();
             gCtx.scale(dpr, dpr);
@@ -479,7 +487,7 @@ export function LiveDraftShowcase({
                 renderH,
                 glitchSettings.mode,
                 glitchSettings.strength,
-                timeSec
+                timeSec * Math.max(0.2, Math.min(3, glitchSettings.speed ?? 1))
               );
               gCtx.drawImage(tBuf, 0, 0, worldW, worldH);
             }
@@ -545,7 +553,7 @@ export function LiveDraftShowcase({
           renderH,
           glitchSettings.mode,
           glitchSettings.strength,
-          timeSec
+          timeSec * Math.max(0.2, Math.min(3, glitchSettings.speed ?? 1))
         );
       }
 

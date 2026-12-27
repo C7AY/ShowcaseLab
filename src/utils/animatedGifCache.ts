@@ -66,6 +66,32 @@ export function getGifFrameAtTime(
 }
 
 /**
+ * Barrier-synchronized GIF frame selector: plays normally at native speed until the GIF ends,
+ * then holds its final frame until the longest neighbor in the showcase finishes its cycle,
+ * restarting all GIFs together from frame 0 with zero drift or frame alteration.
+ */
+export function getSyncedGifFrameAtTime(
+  gif: CachedAnimatedGif,
+  elapsedMs: number,
+  maxCycleMs: number
+): HTMLCanvasElement {
+  if (gif.frames.length <= 1 || gif.totalDurationMs <= 0) {
+    return gif.frames[0];
+  }
+  const cycleMs = Math.max(gif.totalDurationMs, maxCycleMs);
+  const posMs = ((elapsedMs % cycleMs) + cycleMs) % cycleMs;
+  if (posMs >= gif.totalDurationMs) {
+    return gif.frames[gif.frames.length - 1];
+  }
+  let acc = 0;
+  for (let i = 0; i < gif.frames.length; i++) {
+    acc += gif.delaysMs[i] ?? 100;
+    if (posMs < acc) return gif.frames[i];
+  }
+  return gif.frames[gif.frames.length - 1];
+}
+
+/**
  * Decodes a GIF URL/blob sequentially into reusable frame canvases for Konva, LiveDraftShowcase,
  * and deterministic GIF ZIP export. Uses Blob-stable keys and yielding so 15+ GIFs never freeze UI.
  */

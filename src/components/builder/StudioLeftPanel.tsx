@@ -46,6 +46,7 @@ import {
   TEXT_ORIENTATIONS,
   type CharacterEffectId,
 } from '../../data/textAnimations';
+import { InlineColorPicker } from './InlineColorPicker';
 import type {
   BackgroundState,
   BuilderZoneId,
@@ -118,6 +119,7 @@ interface StudioLeftPanelProps {
   // Character & Text
   layers: CanvasLayer[];
   onUploadImageLayer: (file: File) => void;
+  onUploadImageLayers?: (files: FileList | File[]) => void;
   onAddImageLayerUrl: (url: string) => void;
   onAddTextLayer: (
     text: string,
@@ -133,6 +135,7 @@ interface StudioLeftPanelProps {
       orientation: 'horizontal' | 'stacked' | 'vertical';
       animMode: TextLayer['animMode'];
       animIntensity: number;
+      animSpeed?: number;
     }
   ) => void;
   selectedLayer: CanvasLayer | null;
@@ -202,6 +205,7 @@ export function StudioLeftPanel({
   onOpenProfileImport,
   layers,
   onUploadImageLayer,
+  onUploadImageLayers,
   onAddImageLayerUrl,
   onAddTextLayer,
   selectedLayer,
@@ -251,8 +255,12 @@ export function StudioLeftPanel({
   const [textColor, setTextColor] = useState('#ffffff');
   const [textAnimMode, setTextAnimMode] = useState<NonNullable<TextLayer['animMode']>>('none');
   const [textAnimIntensity, setTextAnimIntensity] = useState(100);
+  const [textAnimSpeed, setTextAnimSpeed] = useState(1);
   const [showAllTextAnims, setShowAllTextAnims] = useState(false);
   const [glitchOpen, setGlitchOpen] = useState(false);
+  const [openColorPicker, setOpenColorPicker] = useState<
+    'charEffect' | 'contourPrimary' | 'contourSecondary' | null
+  >(null);
 
   const bgFileRef = useRef<HTMLInputElement | null>(null);
   const imgFileRef = useRef<HTMLInputElement | null>(null);
@@ -488,7 +496,7 @@ export function StudioLeftPanel({
 
   const visibleTextAnims = showAllTextAnims
     ? TEXT_ANIMATIONS
-    : TEXT_ANIMATIONS.slice(0, 6);
+    : TEXT_ANIMATIONS.slice(0, 9);
 
   return (
     <section
@@ -970,10 +978,17 @@ export function StudioLeftPanel({
                 ref={imgFileRef}
                 type="file"
                 accept="image/*,.gif"
+                multiple
                 className="hidden"
                 onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) onUploadImageLayer(file);
+                  const files = e.target.files;
+                  if (files && files.length > 0) {
+                    if (onUploadImageLayers && files.length > 1) {
+                      onUploadImageLayers(files);
+                    } else {
+                      onUploadImageLayer(files[0]);
+                    }
+                  }
                   e.target.value = '';
                 }}
               />
@@ -1016,43 +1031,118 @@ export function StudioLeftPanel({
 
             {/* Card: Трансформация */}
             <div className="rounded-xl border border-white/[0.06] bg-[#1c1c1f] p-3.5 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-white">Трансформация</span>
-                <button
-                  type="button"
-                  disabled={!selectedImg}
-                  onClick={onResetSelectedImageSize}
-                  className="text-[#a1a1aa] hover:text-white disabled:opacity-30 cursor-pointer"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                </button>
+                <div className="flex items-center gap-2">
+                  {selectedImg && (
+                    <span className="font-mono text-[10px] tabular-nums text-[#71717a]">
+                      {Math.round(selectedImg.width * Math.abs(selectedImg.scaleX || 1))}×
+                      {Math.round(selectedImg.height * Math.abs(selectedImg.scaleY || 1))} px
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!selectedImg}
+                    onClick={onResetSelectedImageSize}
+                    title="Сбросить масштаб и поворот"
+                    className="text-[#a1a1aa] hover:text-white disabled:opacity-30 cursor-pointer"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
 
-              <PercentSlider
-                label="Масштаб"
-                min={0.1}
-                max={3}
-                step={0.05}
-                value={selectedImg ? Number(Math.abs(selectedImg.scaleX).toFixed(2)) : 1}
-                formatValue={(v) => `${v.toFixed(2).replace('.', ',')}x`}
-                onChange={(v) => {
-                  if (!selectedImg) return;
-                  onUpdateLayer(selectedImg.id, { scaleX: v, scaleY: v });
-                }}
-              />
+              {(() => {
+                const absX = selectedImg ? Math.max(0.05, Math.abs(selectedImg.scaleX || 1)) : 1;
+                const absY = selectedImg ? Math.max(0.05, Math.abs(selectedImg.scaleY || 1)) : 1;
+                const avgScale = (absX + absY) / 2;
+                const maxScale = Math.max(4, Math.ceil(Math.max(absX, absY) * 2) / 2);
+                const maxRot = selectedImg ? Math.max(180, Math.abs(selectedImg.rotation)) : 180;
+                const normRot = selectedImg
+                  ? ((((Math.round(selectedImg.rotation) % 360) + 540) % 360) - 180)
+                  : 0;
+                return (
+                  <>
+                    <PercentSlider
+                      label="Масштаб"
+                      min={0.05}
+                      max={maxScale}
+                      step={0.01}
+                      value={Number(avgScale.toFixed(2))}
+                      formatValue={(v) => `${v.toFixed(2).replace('.', ',')}x`}
+                      onChange={(v) => {
+                        if (!selectedImg) return;
+                        const prevAvg = Math.max(0.05, (absX + absY) / 2);
+                        const ratio = v / prevAvg;
+                        onUpdateLayer(selectedImg.id, {
+                          scaleX: Number(Math.max(0.05, absX * ratio).toFixed(4)),
+                          scaleY: Number(Math.max(0.05, absY * ratio).toFixed(4)),
+                        });
+                      }}
+                    />
 
-              <PercentSlider
-                label="Поворот"
-                min={-180}
-                max={180}
-                step={1}
-                value={selectedImg ? selectedImg.rotation : 0}
-                suffix="°"
-                onChange={(rotation) => {
-                  if (!selectedImg) return;
-                  onUpdateLayer(selectedImg.id, { rotation });
-                }}
-              />
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="space-y-1">
+                        <span className="block text-[10px] font-medium uppercase tracking-wider text-[#71717a]">
+                          Ширина (X)
+                        </span>
+                        <input
+                          type="number"
+                          min={0.05}
+                          max={20}
+                          step={0.05}
+                          disabled={!selectedImg}
+                          value={Number(absX.toFixed(2))}
+                          onChange={(e) => {
+                            if (!selectedImg) return;
+                            const next = Number(e.target.value);
+                            if (!Number.isFinite(next) || next < 0.05) return;
+                            onUpdateLayer(selectedImg.id, {
+                              scaleX: Number(Math.min(20, next).toFixed(4)),
+                            });
+                          }}
+                          className="w-full rounded-lg border border-white/[0.08] bg-[#111113] px-2.5 py-1.5 font-mono text-[11px] tabular-nums text-white outline-none focus:border-[#66c0f4] disabled:opacity-35"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="block text-[10px] font-medium uppercase tracking-wider text-[#71717a]">
+                          Высота (Y)
+                        </span>
+                        <input
+                          type="number"
+                          min={0.05}
+                          max={20}
+                          step={0.05}
+                          disabled={!selectedImg}
+                          value={Number(absY.toFixed(2))}
+                          onChange={(e) => {
+                            if (!selectedImg) return;
+                            const next = Number(e.target.value);
+                            if (!Number.isFinite(next) || next < 0.05) return;
+                            onUpdateLayer(selectedImg.id, {
+                              scaleY: Number(Math.min(20, next).toFixed(4)),
+                            });
+                          }}
+                          className="w-full rounded-lg border border-white/[0.08] bg-[#111113] px-2.5 py-1.5 font-mono text-[11px] tabular-nums text-white outline-none focus:border-[#66c0f4] disabled:opacity-35"
+                        />
+                      </label>
+                    </div>
+
+                    <PercentSlider
+                      label="Поворот"
+                      min={-Math.max(180, Math.min(360, maxRot))}
+                      max={Math.max(180, Math.min(360, maxRot))}
+                      step={1}
+                      value={normRot}
+                      suffix="°"
+                      onChange={(rotation) => {
+                        if (!selectedImg) return;
+                        onUpdateLayer(selectedImg.id, { rotation });
+                      }}
+                    />
+                  </>
+                );
+              })()}
 
               <div className="space-y-1.5 pt-0.5">
                 <span className="block text-[10px] font-medium uppercase tracking-wider text-[#71717a]">
@@ -1355,33 +1445,38 @@ export function StudioLeftPanel({
                       />
                     );
                   })}
-                  <label
+                  <button
+                    type="button"
+                    disabled={!selectedImg}
                     title="Свой цвет"
-                    className="h-5 w-5 rounded-full overflow-hidden border border-white/20 cursor-pointer"
+                    aria-label="Свой цвет эффекта"
+                    onClick={() =>
+                      setOpenColorPicker((cur) => (cur === 'charEffect' ? null : 'charEffect'))
+                    }
+                    className={`h-5 w-5 rounded-full overflow-hidden border cursor-pointer disabled:opacity-40 ${
+                      openColorPicker === 'charEffect'
+                        ? 'border-white ring-2 ring-white ring-offset-1 ring-offset-[#1c1c1f]'
+                        : 'border-white/20'
+                    }`}
                     style={{
                       background:
                         'conic-gradient(#ef4444, #f59e0b, #22c55e, #06b6d4, #3b82f6, #a855f7, #ec4899, #ef4444)',
                     }}
-                  >
-                    <input
-                      type="color"
-                      disabled={!selectedImg}
-                      value={
-                        selectedImg?.charEffectColor &&
-                        selectedImg.charEffectColor !== 'auto'
-                          ? selectedImg.charEffectColor
-                          : '#66c0f4'
-                      }
-                      onChange={(e) =>
-                        selectedImg &&
-                        onUpdateLayer(selectedImg.id, {
-                          charEffectColor: e.target.value,
-                        })
-                      }
-                      className="sr-only"
-                    />
-                  </label>
+                  />
                 </div>
+                {openColorPicker === 'charEffect' && selectedImg && (
+                  <InlineColorPicker
+                    value={
+                      selectedImg.charEffectColor && selectedImg.charEffectColor !== 'auto'
+                        ? selectedImg.charEffectColor
+                        : '#66c0f4'
+                    }
+                    onChange={(hex) =>
+                      onUpdateLayer(selectedImg.id, { charEffectColor: hex })
+                    }
+                    onClose={() => setOpenColorPicker(null)}
+                  />
+                )}
               </div>
 
               <PercentSlider
@@ -1397,25 +1492,31 @@ export function StudioLeftPanel({
             </div>
 
             {/* Toggle: Вписать в фон */}
-            <div className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-[#1c1c1f] px-3.5 py-2.5">
-              <span className="text-xs font-medium text-white">Вписать в фон</span>
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#1c1c1f] px-3.5 py-2.5">
+              <div className="min-w-0">
+                <span className="block text-xs font-medium text-white">Вписать в фон</span>
+                <span className="block text-[10px] text-[#71717a] leading-snug">
+                  Смягчает контраст, яркость и насыщенность под фон
+                </span>
+              </div>
               <button
                 type="button"
                 role="switch"
                 disabled={!selectedImg}
                 aria-checked={Boolean(selectedImg?.fitToBg)}
+                title="Слегка приглушает контраст, яркость и насыщенность слоя, чтобы он мягче сливался с тёмным фоном Steam"
                 onClick={() =>
                   selectedImg &&
                   onUpdateLayer(selectedImg.id, { fitToBg: !selectedImg.fitToBg })
                 }
-                className={`relative h-5 w-9 rounded-full transition-colors cursor-pointer disabled:opacity-40 ${
+                className={`relative h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer disabled:opacity-40 ${
                   selectedImg?.fitToBg ? 'bg-white' : 'bg-[#3f3f46]'
                 }`}
               >
                 <span
-                  className={`absolute top-0.5 h-4 w-4 rounded-full transition-transform ${
+                  className={`absolute left-0 top-0.5 h-4 w-4 rounded-full transition-transform ${
                     selectedImg?.fitToBg
-                      ? 'translate-x-4 bg-[#0d0d0f]'
+                      ? 'translate-x-[18px] bg-[#0d0d0f]'
                       : 'translate-x-0.5 bg-white'
                   }`}
                 />
@@ -1574,23 +1675,34 @@ export function StudioLeftPanel({
                               />
                             );
                           })}
-                          <label
+                          <button
+                            type="button"
+                            disabled={!selectedImg}
                             title="Свой цвет"
-                            className="h-5 w-5 rounded-full overflow-hidden border border-white/20 cursor-pointer"
+                            aria-label="Свой цвет контура"
+                            onClick={() =>
+                              setOpenColorPicker((cur) =>
+                                cur === 'contourPrimary' ? null : 'contourPrimary'
+                              )
+                            }
+                            className={`h-5 w-5 rounded-full overflow-hidden border cursor-pointer disabled:opacity-40 ${
+                              openColorPicker === 'contourPrimary'
+                                ? 'border-white ring-2 ring-white ring-offset-1 ring-offset-[#1c1c1f]'
+                                : 'border-white/20'
+                            }`}
                             style={{
                               background:
                                 'conic-gradient(#ef4444, #f59e0b, #22c55e, #06b6d4, #3b82f6, #a855f7, #ec4899, #ef4444)',
                             }}
-                          >
-                            <input
-                              type="color"
-                              disabled={!selectedImg}
-                              value={contour.color}
-                              onChange={(e) => patchContour({ color: e.target.value })}
-                              className="sr-only"
-                            />
-                          </label>
+                          />
                         </div>
+                        {openColorPicker === 'contourPrimary' && selectedImg && (
+                          <InlineColorPicker
+                            value={contour.color}
+                            onChange={(hex) => patchContour({ color: hex })}
+                            onClose={() => setOpenColorPicker(null)}
+                          />
+                        )}
                       </div>
 
                       {usesSecondaryColor && (
@@ -1621,25 +1733,34 @@ export function StudioLeftPanel({
                                 />
                               );
                             })}
-                            <label
+                            <button
+                              type="button"
+                              disabled={!selectedImg}
                               title="Свой второй цвет"
-                              className="h-5 w-5 rounded-full overflow-hidden border border-white/20 cursor-pointer"
+                              aria-label="Свой второй цвет контура"
+                              onClick={() =>
+                                setOpenColorPicker((cur) =>
+                                  cur === 'contourSecondary' ? null : 'contourSecondary'
+                                )
+                              }
+                              className={`h-5 w-5 rounded-full overflow-hidden border cursor-pointer disabled:opacity-40 ${
+                                openColorPicker === 'contourSecondary'
+                                  ? 'border-white ring-2 ring-white ring-offset-1 ring-offset-[#1c1c1f]'
+                                  : 'border-white/20'
+                              }`}
                               style={{
                                 background:
                                   'conic-gradient(#ef4444, #f59e0b, #22c55e, #06b6d4, #3b82f6, #a855f7, #ec4899, #ef4444)',
                               }}
-                            >
-                              <input
-                                type="color"
-                                disabled={!selectedImg}
-                                value={contour.secondaryColor}
-                                onChange={(e) =>
-                                  patchContour({ secondaryColor: e.target.value })
-                                }
-                                className="sr-only"
-                              />
-                            </label>
+                            />
                           </div>
+                          {openColorPicker === 'contourSecondary' && selectedImg && (
+                            <InlineColorPicker
+                              value={contour.secondaryColor}
+                              onChange={(hex) => patchContour({ secondaryColor: hex })}
+                              onClose={() => setOpenColorPicker(null)}
+                            />
+                          )}
                         </div>
                       )}
 
@@ -1719,6 +1840,7 @@ export function StudioLeftPanel({
                       orientation: textOrientation,
                       animMode: textAnimMode,
                       animIntensity: textAnimIntensity,
+                      animSpeed: textAnimSpeed,
                     })
                   }
                   className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-white py-2 text-xs font-semibold text-[#0d0d0f] hover:bg-neutral-200 cursor-pointer"
@@ -1924,7 +2046,7 @@ export function StudioLeftPanel({
                   : `Показать все (${TEXT_ANIMATIONS.length})`}
               </button>
 
-              <div className="rounded-xl border border-white/[0.06] bg-[#1c1c1f] p-3.5">
+              <div className="rounded-xl border border-white/[0.06] bg-[#1c1c1f] p-3.5 space-y-3">
                 <PercentSlider
                   label="Интенсивность анимации"
                   min={0}
@@ -1934,6 +2056,19 @@ export function StudioLeftPanel({
                     selectedText
                       ? onUpdateLayer(selectedText.id, { animIntensity: v })
                       : setTextAnimIntensity(v)
+                  }
+                />
+                <PercentSlider
+                  label="Скорость анимации"
+                  min={0.2}
+                  max={3}
+                  step={0.1}
+                  formatValue={(v) => `${v.toFixed(1)}×`}
+                  value={selectedText?.animSpeed ?? textAnimSpeed}
+                  onChange={(v) =>
+                    selectedText
+                      ? onUpdateLayer(selectedText.id, { animSpeed: v })
+                      : setTextAnimSpeed(v)
                   }
                 />
               </div>
@@ -2405,6 +2540,15 @@ export function StudioLeftPanel({
                     max={100}
                     value={glitchSettings.strength}
                     onChange={(strength) => onChangeGlitchSettings({ strength })}
+                  />
+                  <PercentSlider
+                    label="Скорость"
+                    min={0.2}
+                    max={3}
+                    step={0.1}
+                    formatValue={(v) => `${v.toFixed(1)}×`}
+                    value={glitchSettings.speed ?? 1}
+                    onChange={(speed) => onChangeGlitchSettings({ speed })}
                   />
                 </div>
               )}

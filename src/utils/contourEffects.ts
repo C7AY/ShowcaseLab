@@ -140,38 +140,106 @@ export function drawContourEffect(
   }
 
   if (settings.mode === 'water-drop') {
-    // Two staggered expanding droplet ripples traveling inward from the perimeter
-    const ripples = [
-      (timeSec * 0.55 * settings.speed) % 1,
-      ((timeSec * 0.55 * settings.speed) + 0.5) % 1,
-    ];
-    for (const r of ripples) {
-      const fade = Math.sin(r * Math.PI);
-      const offset = r * Math.min(w, h) * 0.18;
-      ctx.strokeStyle = hexToRgba(settings.color, fade * 0.85 * strength);
-      ctx.lineWidth = Math.max(1, strokeW * (1 - r * 0.55));
-      ctx.shadowColor = settings.color;
-      ctx.shadowBlur = 12 * fade * strength;
-      ctx.strokeRect(
-        rx + offset,
-        ry + offset,
-        Math.max(1, rw - offset * 2),
-        Math.max(1, rh - offset * 2)
-      );
-    }
-    // Crisp resting liquid border
-    ctx.shadowBlur = 6 * strength;
-    ctx.strokeStyle = hexToRgba(settings.color, 0.55 * strength);
-    ctx.lineWidth = Math.max(1.5, strokeW * 0.65);
-    ctx.strokeRect(rx, ry, rw, rh);
+    // True calm-water droplet ripples expanding outward from the drop impact point
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const maxRadius = Math.hypot(w * 0.5, h * 0.5) * 1.02;
+    const cycleRate = 0.34 * settings.speed;
+    const ringCount = 3;
 
-    // Shimmering droplet highlight gliding along the top edge
-    const dropPos = ((timeSec * 0.35 * settings.speed) % 1) * w;
-    const dropGrad = ctx.createRadialGradient(dropPos, inset, 1, dropPos, inset, strokeW * 6);
-    dropGrad.addColorStop(0, hexToRgba('#ffffff', 0.9 * strength));
-    dropGrad.addColorStop(1, hexToRgba(settings.color, 0));
-    ctx.fillStyle = dropGrad;
-    ctx.fillRect(dropPos - strokeW * 6, 0, strokeW * 12, strokeW * 4);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, w, h);
+    ctx.clip();
+
+    // Subtle glassy surface sheen from the center impact
+    const dropLead = (timeSec * cycleRate) % 1;
+    if (dropLead < 0.16) {
+      const hitP = dropLead / 0.16;
+      const hitAlpha = Math.sin(hitP * Math.PI) * 0.72 * strength;
+      const splashR = Math.max(4, Math.min(w, h) * (0.015 + hitP * 0.045));
+      const hitGrad = ctx.createRadialGradient(cx, cy, 0, cx, cy, splashR * 2.2);
+      hitGrad.addColorStop(0, hexToRgba('#ffffff', hitAlpha));
+      hitGrad.addColorStop(0.35, hexToRgba(settings.color, hitAlpha * 0.7));
+      hitGrad.addColorStop(1, hexToRgba(settings.color, 0));
+      ctx.fillStyle = hitGrad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, splashR * 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Concentric expanding circular ripples with glossy crest + soft trough shadow
+    for (let i = 0; i < ringCount; i++) {
+      const progress = ((timeSec * cycleRate) + i / ringCount) % 1;
+      // Ease-out radial propagation slows slightly like real capillary waves
+      const eased = 1 - Math.pow(1 - progress, 1.55);
+      const radius = Math.max(3, eased * maxRadius);
+      // Smooth fade in right after splash and gentle fade out as ring spreads
+      const fade = Math.pow(1 - progress, 1.15) * Math.min(1, progress * 7);
+      const ringW = Math.max(1.2, strokeW * (1.25 - progress * 0.65));
+
+      // Subtle dark trough just behind the crest for liquid depth
+      if (radius > ringW * 1.4) {
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = `rgba(0, 0, 0, ${(0.28 * fade * strength).toFixed(3)})`;
+        ctx.lineWidth = ringW * 1.6;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, radius - ringW * 0.9, (radius - ringW * 0.9) * 0.96, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Main colored wave crest
+      ctx.shadowColor = settings.color;
+      ctx.shadowBlur = (10 + 6 * (1 - progress)) * fade * strength;
+      ctx.strokeStyle = hexToRgba(settings.color, 0.85 * fade * strength);
+      ctx.lineWidth = ringW;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, radius, radius * 0.96, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Thin crisp specular highlight along the leading top-left arc of the ripple
+      ctx.shadowBlur = 3 * fade * strength;
+      ctx.strokeStyle = hexToRgba('#ffffff', 0.65 * fade * strength);
+      ctx.lineWidth = Math.max(0.8, ringW * 0.35);
+      ctx.beginPath();
+      ctx.ellipse(
+        cx,
+        cy,
+        radius + ringW * 0.25,
+        (radius + ringW * 0.25) * 0.96,
+        0,
+        Math.PI * 0.95,
+        Math.PI * 1.75
+      );
+      ctx.stroke();
+
+      // Secondary opposite reflection arc
+      ctx.strokeStyle = hexToRgba('#ffffff', 0.38 * fade * strength);
+      ctx.beginPath();
+      ctx.ellipse(
+        cx,
+        cy,
+        radius + ringW * 0.2,
+        (radius + ringW * 0.2) * 0.96,
+        0,
+        Math.PI * 0.05,
+        Math.PI * 0.6
+      );
+      ctx.stroke();
+
+      // Fine trailing capillary ripple right inside the main wave
+      const trailR = radius - Math.max(8, ringW * 3.2);
+      if (trailR > 6) {
+        ctx.shadowBlur = 0;
+        ctx.strokeStyle = hexToRgba(settings.color, 0.4 * fade * strength);
+        ctx.lineWidth = Math.max(0.8, ringW * 0.45);
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, trailR, trailR * 0.96, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    ctx.restore();
     ctx.restore();
     return;
   }

@@ -228,6 +228,7 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [results, setResults] = useState<SlicedSlotResult[]>(initialSession?.results ?? []);
   const [zipBlob, setZipBlob] = useState<Blob | null>(initialSession?.zipBlob ?? null);
+  const [lastZipFilename, setLastZipFilename] = useState<string>('');
 
   const trackUrl = (url: string) => {
     ownedUrlsRef.current.push(url);
@@ -329,6 +330,7 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
     }
     setResults([]);
     setZipBlob(null);
+    setLastZipFilename('');
   };
 
   const handleLoadFile = async (file: File) => {
@@ -602,8 +604,8 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
         const archive = await zip.generateAsync({ type: 'blob' });
         setResults(sliced);
         setZipBlob(archive);
-        saveAs(archive, zipFilename);
-        setProgress({ percent: 100, label: 'Готово' });
+        setLastZipFilename(zipFilename);
+        setProgress({ percent: 100, label: 'Готово — выберите действие ниже' });
         return;
       }
 
@@ -644,7 +646,8 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
 
       setResults(sliced);
       setZipBlob(archive);
-      saveAs(archive, zipFilename);
+      setLastZipFilename(zipFilename);
+      setProgress({ percent: 100, label: 'Готово — выберите действие ниже' });
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Ошибка при нарезке медиа.'
@@ -1799,17 +1802,39 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
                 className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#66c0f4] px-4 py-3 text-sm font-semibold text-[#0b0e14] hover:bg-[#8fd3fa] disabled:opacity-60 transition-colors cursor-pointer"
               >
                 <Scissors className="h-4 w-4" />
-                <span>{isSlicing ? 'Нарезка в процессе...' : 'Нарезать и скачать ZIP'}</span>
+                <span>{isSlicing ? 'Нарезка в процессе...' : 'Нарезать'}</span>
               </button>
-              {zipBlob && (
-                <button
-                  type="button"
-                  onClick={() => saveAs(zipBlob, `showcaselab-gif-${sliceMode}.zip`)}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/[0.12] bg-[#1e2430] px-4 py-2 text-xs font-medium text-white hover:border-[#66c0f4]/40 cursor-pointer"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Скачать ZIP повторно ({formatFileSizeMb(zipBlob.size)})</span>
-                </button>
+
+              {results.length > 0 && zipBlob && (
+                <div className="flex flex-col gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleSendAllSlotsToBuilder}
+                    className="flex w-full items-center justify-center gap-2 rounded-lg bg-white px-4 py-3 text-sm font-semibold text-[#0b0e14] hover:bg-[#e4e4e7] transition-colors cursor-pointer"
+                    title="Отправить все фрагменты разом в одну витрину Конструктора с точным выравниванием по слотам"
+                  >
+                    <span>
+                      {results.length > 1
+                        ? `Перенести в конструктор (${results.length})`
+                        : 'Перенести в конструктор'}
+                    </span>
+                    <ArrowRight className="h-4 w-4 shrink-0" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      saveAs(
+                        zipBlob,
+                        lastZipFilename ||
+                          `showcaselab-${media?.type === 'image' ? 'slice' : 'gif'}-${sliceMode}.zip`
+                      )
+                    }
+                    className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/[0.16] bg-[#1e2430] px-4 py-3 text-sm font-semibold text-white hover:border-[#66c0f4]/60 hover:bg-[#252d3c] transition-colors cursor-pointer"
+                  >
+                    <Download className="h-4 w-4 shrink-0" />
+                    <span>Скачать ZIP ({formatFileSizeMb(zipBlob.size)})</span>
+                  </button>
+                </div>
               )}
             </div>
           </div>
@@ -1819,29 +1844,13 @@ export function GifWorkshopPage({ onNavigate }: GifWorkshopPageProps) {
       {/* Results grid showing every generated GIF slot */}
       {results.length > 0 && (
         <section className="space-y-4 border-t border-white/[0.08] pt-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
-              <h2 className="font-display text-lg font-semibold text-white">
-                Готовые слоты ({results.length})
-              </h2>
-              <span className="text-xs text-[#9aa5b4]">
-                Лимит Steam на один файл: 5.00 МБ
-              </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleSendAllSlotsToBuilder}
-              className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#66c0f4] px-4 py-2 text-xs sm:text-sm font-semibold text-[#0b0e14] hover:bg-[#8fd3fa] transition-colors cursor-pointer whitespace-nowrap"
-              title="Отправить все фрагменты разом в одну витрину Конструктора с точным выравниванием по слотам"
-            >
-              <span>
-                {results.length > 1
-                  ? `Перенести все в конструктор (${results.length})`
-                  : 'Перенести в конструктор'}
-              </span>
-              <ArrowRight className="h-4 w-4" />
-            </button>
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="font-display text-lg font-semibold text-white">
+              Готовые слоты ({results.length})
+            </h2>
+            <span className="text-xs text-[#9aa5b4]">
+              Лимит Steam на один файл: 5.00 МБ
+            </span>
           </div>
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">

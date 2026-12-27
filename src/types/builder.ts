@@ -140,6 +140,7 @@ export interface TextLayer extends BaseLayer {
   orientation?: TextOrientation;
   animMode?: TextAnimId;
   animIntensity?: number; // 0 - 100
+  animSpeed?: number; // 0.2 - 3.0 (default 1)
 }
 
 export type CanvasLayer = ImageLayer | TextLayer;
@@ -170,6 +171,23 @@ export interface ZoneSceneState {
   glitchSettings: GlitchSettings;
 }
 
+export type ShowcaseQualityPreset = 'max' | 'balanced' | 'compact' | 'custom';
+export type ShowcaseDitherMode = 'none' | 'soft' | 'full';
+
+export interface ShowcaseExportQuality {
+  preset: ShowcaseQualityPreset;
+  maxColors: 256 | 192 | 128 | 64;
+  fps: 25 | 20 | 15 | 12 | 10;
+  dither: ShowcaseDitherMode;
+}
+
+export interface GifLoopSettings {
+  /** Match exact animated Steam background loop duration (e.g. 1.0 s) for seamless sync. */
+  matchBackgroundLoop: boolean;
+  /** Manual GIF cycle duration in seconds when not locked to background loop. */
+  manualDurationSec: number;
+}
+
 export interface ShowcaseInstance {
   id: string;
   mode: Exclude<ShowcaseMode, 'avatar'>;
@@ -179,6 +197,7 @@ export interface ShowcaseInstance {
   gapY: number;
   workshopRows: WorkshopRows;
   scene: ZoneSceneState;
+  exportQuality?: ShowcaseExportQuality;
 }
 
 export interface BuilderDraft {
@@ -199,6 +218,7 @@ export interface BuilderDraft {
   frameSettings?: FrameSettings;
   effectSettings?: EffectSettings;
   glitchSettings?: GlitchSettings;
+  gifLoopSettings?: GifLoopSettings;
   // Up to 6 independent, reorderable showcases (2 featured, 2 artwork, 2 workshop)
   showcases?: ShowcaseInstance[];
   // Legacy independent per-zone fields kept for backward compatibility with saved drafts

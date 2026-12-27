@@ -17,7 +17,10 @@ export type TextAnimId =
   | 'gradient-shine'
   | 'wave-fill'
   | 'letter-reveal'
-  | 'glitch';
+  | 'glitch'
+  | 'flame'
+  | 'lightning'
+  | 'gears';
 
 export type TextOrientation = 'horizontal' | 'stacked' | 'vertical';
 
@@ -37,6 +40,24 @@ export interface TextAnimMeta {
 
 export const TEXT_ANIMATIONS: TextAnimMeta[] = [
   { id: 'none', label: 'Нет', previewClass: 'text-white' },
+  {
+    id: 'flame',
+    label: 'Огонь',
+    previewClass:
+      'text-neutral-950 [-webkit-text-stroke:0.9px_#ef4444] [text-shadow:0_-3px_8px_rgba(239,68,68,0.95),0_0_14px_rgba(249,115,22,0.8)]',
+  },
+  {
+    id: 'lightning',
+    label: 'Молнии',
+    previewClass:
+      'text-white [-webkit-text-stroke:0.7px_#38bdf8] [text-shadow:0_0_8px_#38bdf8,0_0_16px_rgba(125,211,252,0.9)]',
+  },
+  {
+    id: 'gears',
+    label: 'Шестерёнки',
+    previewClass:
+      'text-neutral-200 [-webkit-text-stroke:0.75px_#f59e0b] [text-shadow:0_0_8px_rgba(245,158,11,0.75)]',
+  },
   {
     id: 'glow',
     label: 'Glow',

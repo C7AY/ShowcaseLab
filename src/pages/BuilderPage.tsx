@@ -14,6 +14,7 @@ import {
   Eye,
   EyeOff,
   FileArchive,
+  ImagePlus,
   LayoutGrid,
   Maximize2,
   Minimize,
@@ -24,7 +25,11 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { BuilderCanvas, type CanvasViewMode } from '../components/builder/BuilderCanvas';
+import {
+  BuilderCanvas,
+  type CanvasFileDropTarget,
+  type CanvasViewMode,
+} from '../components/builder/BuilderCanvas';
 import { StudioLayersPanel } from '../components/builder/StudioLayersPanel';
 import { StudioLeftPanel, type StudioToolTab } from '../components/builder/StudioLeftPanel';
 import {
@@ -38,11 +43,15 @@ import type {
   BuilderDraft,
   BuilderZoneId,
   CanvasLayer,
+  GifLoopSettings,
   ImageLayer,
   SecondaryShowcaseConfig,
+  ShowcaseDitherMode,
+  ShowcaseExportQuality,
   ShowcaseFamily,
   ShowcaseInstance,
   ShowcaseMode,
+  ShowcaseQualityPreset,
   SlotRect,
   TextLayer,
   WorkshopRows,
@@ -110,7 +119,15 @@ import {
   getShowcaseSlots,
   getStackedShowcaseSlots,
 } from '../utils/steamGeometry';
-import { exportStudioToZip, isSceneAnimated } from '../utils/studioExport';
+import {
+  analyzeSceneAnimation,
+  exportStudioToZip,
+  getImageOpacityCacheKey,
+  probeImageLayerOpacity,
+  resolveShowcaseQuality,
+  type SceneAnimationAnalysis,
+  type StudioExportFileSummary,
+} from '../utils/studioExport';
 
 interface BuilderPageProps {
   onNavigate: (pageId: PageId) => void;
@@ -168,6 +185,7 @@ function createInitialGlitchSettings(): GlitchSettings {
     mode: 'off',
     target: 'all',
     strength: 45,
+    speed: 1,
   };
 }
 
@@ -272,8 +290,61 @@ function buildAccurateSteamBackgroundMarketUrl(
 }
 
 /**
+ * Shifts a showcase's layers vertically if they have become completely detached
+ * from their own stacked slot frame (e.g. from older saved drafts or prior bugs).
+ */
+function realignDetachedShowcaseLayers(list: ShowcaseInstance[]): ShowcaseInstance[] {
+  const slotsMap = getStackedShowcaseSlots(list);
+  let anyChanged = false;
+
+  const fixed = list.map((sc) => {
+    const scSlots = slotsMap.get(sc.id);
+    if (!scSlots?.length || sc.scene.layers.length === 0) return sc;
+
+    const slotTop = Math.min(...scSlots.map((s) => s.y));
+    const slotBottom = Math.max(...scSlots.map((s) => s.y + s.height));
+
+    const refLayers = sc.scene.layers.filter(
+      (l): l is ImageLayer => l.type === 'image' && l.visible
+    );
+    const measured = refLayers.length > 0 ? refLayers : sc.scene.layers.filter((l) => l.visible);
+    if (measured.length === 0) return sc;
+
+    const tops = measured.map((l) =>
+      l.type === 'image' ? l.y - (l.height * Math.abs(l.scaleY)) / 2 : l.y
+    );
+    const bottoms = measured.map((l) =>
+      l.type === 'image' ? l.y + (l.height * Math.abs(l.scaleY)) / 2 : l.y
+    );
+    const layerMinTop = Math.min(...tops);
+    const layerMaxBottom = Math.max(...bottoms);
+
+    const hasVerticalOverlap = layerMaxBottom > slotTop + 2 && layerMinTop < slotBottom - 2;
+    if (hasVerticalOverlap) return sc;
+
+    const shiftY = Math.round(slotTop - layerMinTop);
+    if (shiftY === 0) return sc;
+
+    anyChanged = true;
+    return {
+      ...sc,
+      scene: {
+        ...sc.scene,
+        layers: sc.scene.layers.map((layer) => ({
+          ...layer,
+          y: Math.round(layer.y + shiftY),
+        })),
+      },
+    };
+  });
+
+  return anyChanged ? fixed : list;
+}
+
+/**
  * Shifts each showcase's layers vertically by the exact delta its stacked slots moved
- * (e.g. when a showcase above is deleted, reordered, resized, or switches mode/rows).
+ * (e.g. when a showcase above is deleted, reordered, resized, or switches mode/rows),
+ * and also heals any showcase whose layers were already stranded outside its frame.
  */
 function syncShowcaseLayerPositionsAfterLayoutChange(
   prevList: ShowcaseInstance[],
@@ -307,7 +378,7 @@ function syncShowcaseLayerPositionsAfterLayoutChange(
     };
   });
 
-  return anyChanged ? shifted : nextList;
+  return realignDetachedShowcaseLayers(anyChanged ? shifted : nextList);
 }
 
 /**
@@ -324,8 +395,8 @@ function findMatchingSlotsForImage(
   const exactOrClose = slots.filter((s) => {
     const dw = Math.abs(dims.width - s.width);
     const dh = Math.abs(dims.height - s.height);
-    const wTol = Math.max(6, s.width * 0.06);
-    const hTol = Math.max(6, s.height * 0.06);
+    const wTol = Math.max(6, s.width * 0.08);
+    const hTol = Math.max(6, s.height * 0.08);
     return dw <= wTol && dh <= hTol;
   });
   if (exactOrClose.length > 0) return exactOrClose;
@@ -333,10 +404,38 @@ function findMatchingSlotsForImage(
   return slots.filter((s) => {
     if (s.width <= 0 || s.height <= 0) return false;
     const dw = Math.abs(dims.width - s.width);
-    const wTol = Math.max(4, s.width * 0.05);
+    const wTol = Math.max(6, s.width * 0.08);
     const sRatio = s.width / s.height;
-    return dw <= wTol && Math.abs(imgRatio - sRatio) <= 0.06;
+    return dw <= wTol && Math.abs(imgRatio - sRatio) <= 0.1;
   });
+}
+
+function fitImageRectInsideSlot(
+  dims: { width: number; height: number },
+  slot: SlotRect
+): { x: number; y: number; width: number; height: number } {
+  const cx = Math.round(slot.x + slot.width / 2);
+  const cy = Math.round(slot.y + slot.height / 2);
+  if (dims.width <= 0 || dims.height <= 0) {
+    return { x: cx, y: cy, width: Math.round(slot.width), height: Math.round(slot.height) };
+  }
+  const imgRatio = dims.width / dims.height;
+  const slotRatio = slot.width / Math.max(1, slot.height);
+  if (Math.abs(imgRatio - slotRatio) / Math.max(0.01, slotRatio) <= 0.22) {
+    return {
+      x: cx,
+      y: cy,
+      width: Math.round(slot.width),
+      height: Math.round(slot.height),
+    };
+  }
+  const scale = Math.min(slot.width / dims.width, slot.height / dims.height);
+  return {
+    x: cx,
+    y: cy,
+    width: Math.max(16, Math.round(dims.width * scale)),
+    height: Math.max(16, Math.round(dims.height * scale)),
+  };
 }
 
 function isLayerCenterInsideSlot(layer: CanvasLayer, slot: SlotRect): boolean {
@@ -346,6 +445,49 @@ function isLayerCenterInsideSlot(layer: CanvasLayer, slot: SlotRect): boolean {
     layer.y >= slot.y &&
     layer.y <= slot.y + slot.height
   );
+}
+
+function isImageOrGifFile(file: File): boolean {
+  return (
+    file.type.startsWith('image/') ||
+    /\.(gif|png|jpe?g|webp|bmp|avif)$/i.test(file.name)
+  );
+}
+
+function isProjectArchiveFile(file: File): boolean {
+  return (
+    /\.(zip|json)$/i.test(file.name) ||
+    file.type === 'application/zip' ||
+    file.type === 'application/x-zip-compressed' ||
+    file.type === 'application/json'
+  );
+}
+
+function classifyDraggedFiles(dt: DataTransfer | null): 'project' | 'image' | null {
+  if (!dt || !dt.types?.includes('Files')) return null;
+  const fileItems = dt.items
+    ? Array.from(dt.items).filter((item) => item.kind === 'file')
+    : [];
+  if (fileItems.length === 0) return 'image';
+  const hasImage = fileItems.some((item) => (item.type || '').toLowerCase().startsWith('image/'));
+  if (hasImage) return 'image';
+  const allProject = fileItems.every((item) => {
+    const t = (item.type || '').toLowerCase();
+    return (
+      t === 'application/zip' ||
+      t === 'application/x-zip-compressed' ||
+      t === 'application/json'
+    );
+  });
+  if (allProject) return 'project';
+  return 'image';
+}
+
+function isSingleSlotSizedImage(layer: ImageLayer, slots: SlotRect[]): boolean {
+  if (slots.length <= 1) return false;
+  const renderedW = layer.width * Math.abs(layer.scaleX);
+  const maxSlotW = Math.max(...slots.map((s) => s.width));
+  return renderedW <= maxSlotW * 1.25;
 }
 
 function makeShowcaseId(): string {
@@ -393,7 +535,7 @@ function createShowcaseInstance(
 
 function migrateDraftToShowcases(draft: Partial<BuilderDraft>): ShowcaseInstance[] {
   if (draft.showcases && draft.showcases.length > 0) {
-    return draft.showcases.slice(0, SHOWCASE_LIMITS.TOTAL).map((sc) => {
+    const migrated = draft.showcases.slice(0, SHOWCASE_LIMITS.TOTAL).map((sc) => {
       const safeMode: Exclude<ShowcaseMode, 'avatar'> =
         sc.mode && (sc.mode as ShowcaseMode) !== 'avatar' ? sc.mode : 'artwork';
       return createShowcaseInstance(safeMode, {
@@ -405,6 +547,7 @@ function migrateDraftToShowcases(draft: Partial<BuilderDraft>): ShowcaseInstance
         scene: sc.scene,
       });
     });
+    return realignDetachedShowcaseLayers(migrated);
   }
 
   const primaryMode: Exclude<ShowcaseMode, 'avatar'> =
@@ -520,7 +663,8 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
   const [activeTab, setActiveTab] = useState<StudioToolTab>('background');
   const [showMaskOverlay, setShowMaskOverlay] = useState(true);
   const [showSteamProfileOverlay, setShowSteamProfileOverlay] = useState(true);
-  const [viewMode, setViewMode] = useState<CanvasViewMode>('full');
+  const [viewMode, setViewMode] = useState<CanvasViewMode>('focus');
+  const [focusRowIndex, setFocusRowIndex] = useState<number | null>(null);
   const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
   const [showAddShowcaseMenu, setShowAddShowcaseMenu] = useState(false);
 
@@ -539,11 +683,17 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
     type: 'success' | 'error';
     text: string;
     isGif?: boolean;
-    files?: Array<{ name: string; sizeBytes: number; overLimit: boolean }>;
+    files?: StudioExportFileSummary[];
   } | null>(null);
 
   const [showShareModal, setShowShareModal] = useState(false);
+  const [showQualityModal, setShowQualityModal] = useState(false);
   const [showProfileImportModal, setShowProfileImportModal] = useState(false);
+  const [gifLoopSettings, setGifLoopSettings] = useState<GifLoopSettings>({
+    matchBackgroundLoop: true,
+    manualDurationSec: 4,
+  });
+  const [bgVideoDurationSec, setBgVideoDurationSec] = useState<number | null>(null);
   const [shareTitle, setShareTitle] = useState('Мой профиль Steam');
   const [shareAuthor, setShareAuthor] = useState('C7AY');
   const [shareRepo, setShareRepo] = useState(() => getConfiguredGithubRepo());
@@ -551,9 +701,47 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
   const [showRepoSnippet, setShowRepoSnippet] = useState(false);
   const [isExportingPackage, setIsExportingPackage] = useState(false);
   const [isImportingProject, setIsImportingProject] = useState(false);
-  const [isDraggingProject, setIsDraggingProject] = useState(false);
+  const [dragOverlayMode, setDragOverlayMode] = useState<'project' | 'image' | null>(null);
+  const [isCanvasFileDragActive, setIsCanvasFileDragActive] = useState(false);
   const projectFileInputRef = useRef<HTMLInputElement | null>(null);
   const projectDragDepthRef = useRef(0);
+
+  // Detect exact loop duration of the animated Steam / uploaded background video
+  useEffect(() => {
+    if (!background.isVideo || !background.url) {
+      setBgVideoDurationSec(null);
+      return;
+    }
+    let cancelled = false;
+    const probe = document.createElement('video');
+    probe.muted = true;
+    probe.preload = 'metadata';
+    if (/^https?:\/\//i.test(background.url)) {
+      probe.crossOrigin = 'anonymous';
+    }
+    const handleMeta = () => {
+      if (cancelled) return;
+      const d = probe.duration;
+      if (Number.isFinite(d) && d > 0) {
+        setBgVideoDurationSec(Math.round(d * 100) / 100);
+      } else {
+        setBgVideoDurationSec(null);
+      }
+    };
+    const handleErr = () => {
+      if (!cancelled) setBgVideoDurationSec(null);
+    };
+    probe.addEventListener('loadedmetadata', handleMeta);
+    probe.addEventListener('error', handleErr);
+    probe.src = background.url;
+    probe.load();
+    return () => {
+      cancelled = true;
+      probe.removeEventListener('loadedmetadata', handleMeta);
+      probe.removeEventListener('error', handleErr);
+      probe.src = '';
+    };
+  }, [background.isVideo, background.url]);
 
   const trackObjectUrl = useCallback((url: string) => {
     objectUrlsRef.current.push(url);
@@ -598,6 +786,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
       setSteamAvatar(null);
       setSteamAvatarFrame(null);
       setSteamProfileMeta(null);
+      setGifLoopSettings({ matchBackgroundLoop: true, manualDurationSec: 4 });
       setSelectedLayerId(null);
       setStatusResult(null);
       return;
@@ -615,6 +804,9 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
     setSteamAvatar(draft.steamAvatar ?? null);
     setSteamAvatarFrame(draft.steamAvatarFrame ?? null);
     setSteamProfileMeta(draft.steamProfileMeta ?? null);
+    setGifLoopSettings(
+      draft.gifLoopSettings ?? { matchBackgroundLoop: true, manualDurationSec: 4 }
+    );
     setSelectedLayerId(null);
     setStatusResult(null);
   }, []);
@@ -657,6 +849,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
         if (p.steamAvatar !== undefined) setSteamAvatar(p.steamAvatar);
         if (p.steamAvatarFrame !== undefined) setSteamAvatarFrame(p.steamAvatarFrame);
         if (p.steamProfileMeta !== undefined) setSteamProfileMeta(p.steamProfileMeta);
+        if (p.gifLoopSettings) setGifLoopSettings(p.gifLoopSettings);
         setSaveNotice(`Загружен пакет: ${queuedPackage.name}`);
         setDraftReady(true);
         return;
@@ -755,6 +948,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
       frameSettings: first.scene.frameSettings,
       effectSettings: first.scene.effectSettings,
       glitchSettings: first.scene.glitchSettings,
+      gifLoopSettings,
       showcases,
       secondaryScene: second?.scene,
       avatarEnabled,
@@ -770,6 +964,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
     frameColor,
     frameOpacity,
     bgTransform,
+    gifLoopSettings,
     avatarEnabled,
     avatarScene,
     steamAvatar,
@@ -1065,7 +1260,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
     setShowcases((prev) => [...prev, created]);
     setActiveZone(created.id);
     setSelectedLayerId(null);
-    setViewMode('full');
+    setViewMode('focus');
     setShowAddShowcaseMenu(false);
     setSaveNotice(`Добавлена витрина: ${created.title}`);
   };
@@ -1137,22 +1332,81 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
     [activeScene.layers, selectedLayerId]
   );
 
-  const sceneIsAnimated = useMemo(() => {
-    const check = (s: ZoneSceneState) =>
-      isSceneAnimated({
-        background,
-        frameSettings: s.frameSettings,
-        effectSettings: s.effectSettings,
-        characterAnim: s.characterAnim,
-        glitchSettings: s.glitchSettings,
-        layers: s.layers,
-        groupFlags: s.groupFlags,
-      });
+  const opacityCacheRef = useRef<Map<string, boolean>>(new Map());
+  const [opacityProbeVersion, setOpacityProbeVersion] = useState(0);
+
+  useEffect(() => {
+    const pending: ImageLayer[] = [];
     for (const sc of showcases) {
-      if (check(sc.scene)) return true;
+      for (const l of sc.scene.layers) {
+        if (!l.visible || l.type !== 'image') continue;
+        const im = l as ImageLayer;
+        if (im.isAnimatedGif) continue;
+        const key = getImageOpacityCacheKey(im);
+        if (!opacityCacheRef.current.has(key)) {
+          pending.push(im);
+        }
+      }
     }
-    return false;
-  }, [background, showcases]);
+    if (pending.length === 0) return;
+
+    let cancelled = false;
+    void Promise.all(pending.map((im) => probeImageLayerOpacity(im))).then((results) => {
+      if (cancelled) return;
+      let changed = false;
+      for (const { key, opaque } of results) {
+        if (opacityCacheRef.current.get(key) !== opaque) {
+          opacityCacheRef.current.set(key, opaque);
+          changed = true;
+        }
+      }
+      if (changed) {
+        setOpacityProbeVersion((v) => v + 1);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [showcases]);
+
+  const showcaseExportFormats = useMemo((): Array<{
+    id: string;
+    index: number;
+    title: string;
+    analysis: SceneAnimationAnalysis;
+  }> => {
+    void opacityProbeVersion;
+    return showcases.map((sc, idx) => {
+      const scSlots = stackedSlotsMap.get(sc.id) ?? [];
+      const analysis = analyzeSceneAnimation({
+        background,
+        frameSettings: sc.scene.frameSettings,
+        effectSettings: sc.scene.effectSettings,
+        characterAnim: sc.scene.characterAnim,
+        glitchSettings: sc.scene.glitchSettings,
+        layers: sc.scene.layers,
+        groupFlags: sc.scene.groupFlags,
+        layerOrder: sc.scene.layerOrder,
+        slots: scSlots,
+        opacityCache: opacityCacheRef.current,
+      });
+      return {
+        id: sc.id,
+        index: idx + 1,
+        title: sc.title,
+        analysis,
+      };
+    });
+  }, [background, showcases, stackedSlotsMap, opacityProbeVersion]);
+
+  const activeShowcaseFormat = useMemo(
+    () =>
+      showcaseExportFormats.find((item) => item.id === activeShowcase.id)?.analysis ??
+      null,
+    [showcaseExportFormats, activeShowcase.id]
+  );
+
+  const sceneIsAnimated = activeShowcaseFormat?.isAnimated ?? false;
 
   const handleBgNaturalSize = useCallback((width: number, height: number) => {
     setBackground((prev) =>
@@ -1672,7 +1926,13 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
       name: string,
       localBlob?: Blob,
       mimeType?: string,
-      knownAnimatedGif?: boolean
+      knownAnimatedGif?: boolean,
+      options?: {
+        batchSlotAutoFit?: boolean;
+        targetZoneId?: BuilderZoneId;
+        targetSlotId?: string;
+        dropWorldPos?: { x: number; y: number };
+      }
     ) => {
       const dims = await readImageDimensions(src);
       let isAnimatedGif = Boolean(knownAnimatedGif);
@@ -1681,14 +1941,67 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
         isAnimatedGif = Boolean(decoded && decoded.frames.length > 1);
       }
 
-      const bounds = getShowcaseBounds(slots);
-      const matchingSlots =
-        activeZone !== 'avatar' ? findMatchingSlotsForImage(dims, slots) : [];
+      const targetZone: BuilderZoneId = options?.targetZoneId ?? activeZone;
+      const isTargetAvatar = targetZone === 'avatar';
+      const targetShowcase = isTargetAvatar
+        ? null
+        : showcasesRef.current.find((s) => s.id === targetZone) ??
+          showcasesRef.current.find((s) => s.id === activeShowcase.id) ??
+          primaryShowcase;
+      const resolvedZoneId: BuilderZoneId = isTargetAvatar
+        ? 'avatar'
+        : targetShowcase?.id ?? activeShowcase.id;
+
+      const targetSlots: SlotRect[] = isTargetAvatar
+        ? avatarSlots
+        : (targetShowcase ? stackedSlotsMap.get(targetShowcase.id) : undefined) ?? primarySlots;
+
+      const explicitSlot = options?.targetSlotId
+        ? targetSlots.find((s) => s.id === options.targetSlotId) ?? null
+        : null;
+
+      const bounds = getShowcaseBounds(targetSlots);
+      const isMultiSlot = !isTargetAvatar && targetSlots.length > 1;
+      const strictMatchingSlots = !isTargetAvatar
+        ? findMatchingSlotsForImage(dims, targetSlots)
+        : [];
+
+      const imgRatio = dims.width / Math.max(1, dims.height);
+      const avgSlotRatio =
+        targetSlots.length > 0
+          ? targetSlots.reduce((acc, s) => acc + s.width / Math.max(1, s.height), 0) /
+            targetSlots.length
+          : 1;
+      const fitsSingleSlotProportion = isMultiSlot && imgRatio <= avgSlotRatio * 1.35;
+
+      const candidateSlots: SlotRect[] = explicitSlot
+        ? [explicitSlot]
+        : strictMatchingSlots.length > 0
+        ? strictMatchingSlots
+        : isMultiSlot && (options?.batchSlotAutoFit || fitsSingleSlotProportion)
+        ? targetSlots
+        : [];
+
       const maxW = Math.min(bounds.width * 0.92, 540);
       const maxH = Math.min(bounds.height * 0.92, 740);
       const ratio = Math.min(maxW / dims.width, maxH / dims.height, 1);
       const w = Math.max(40, Math.round(dims.width * ratio));
       const h = Math.max(40, Math.round(dims.height * ratio));
+
+      let centerX = Math.round(bounds.x + bounds.width / 2);
+      let centerY = Math.round(bounds.y + bounds.height / 2);
+      if (
+        !explicitSlot &&
+        candidateSlots.length === 0 &&
+        options?.dropWorldPos &&
+        options.dropWorldPos.x >= bounds.x &&
+        options.dropWorldPos.x <= bounds.x + bounds.width &&
+        options.dropWorldPos.y >= bounds.y &&
+        options.dropWorldPos.y <= bounds.y + bounds.height
+      ) {
+        centerX = Math.round(options.dropWorldPos.x);
+        centerY = Math.round(options.dropWorldPos.y);
+      }
 
       const layerId = makeLayerId('img');
 
@@ -1697,8 +2010,8 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
         name,
         type: 'image',
         src,
-        x: Math.round(bounds.x + bounds.width / 2),
-        y: Math.round(bounds.y + bounds.height / 2),
+        x: centerX,
+        y: centerY,
         width: w,
         height: h,
         scaleX: 1,
@@ -1727,53 +2040,71 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
         saturation: 1,
       };
 
-      const latestLayers =
-        activeZone === 'avatar'
-          ? avatarScene.layers
-          : showcasesRef.current.find((s) => s.id === activeShowcase.id)?.scene.layers ?? [];
+      const latestLayers = isTargetAvatar
+        ? avatarSceneRef.current.layers
+        : targetShowcase?.scene.layers ?? [];
       let previewSnappedLabel: string | null = null;
       let previewAllFull = false;
-      if (matchingSlots.length > 0) {
+      if (explicitSlot) {
+        previewSnappedLabel = explicitSlot.label;
+      } else if (candidateSlots.length > 0) {
         const existingImgs = latestLayers.filter(
           (l): l is ImageLayer => l.type === 'image' && l.visible
         );
-        const emptySlot = matchingSlots.find(
+        const emptySlot = candidateSlots.find(
           (s) => !existingImgs.some((im) => isLayerCenterInsideSlot(im, s))
         );
         const targetSlot =
           emptySlot ??
-          matchingSlots[
+          candidateSlots[
             existingImgs.filter((im) =>
-              matchingSlots.some((s) => isLayerCenterInsideSlot(im, s))
-            ).length % matchingSlots.length
+              candidateSlots.some((s) => isLayerCenterInsideSlot(im, s))
+            ).length % candidateSlots.length
           ];
         previewSnappedLabel = targetSlot.label;
         previewAllFull = !emptySlot;
       }
 
-      setActiveLayers((prev) => {
-        if (matchingSlots.length > 0) {
-          const existingImgs = prev.filter(
-            (l): l is ImageLayer => l.type === 'image' && l.visible
-          );
-          const emptySlot = matchingSlots.find(
-            (s) => !existingImgs.some((im) => isLayerCenterInsideSlot(im, s))
-          );
-          const targetSlot =
-            emptySlot ??
-            matchingSlots[
-              existingImgs.filter((im) =>
-                matchingSlots.some((s) => isLayerCenterInsideSlot(im, s))
-              ).length % matchingSlots.length
-            ];
+      const applyLayerToPrev = (prev: CanvasLayer[]): CanvasLayer[] => {
+        if (explicitSlot) {
+          const fitted = fitImageRectInsideSlot(dims, explicitSlot);
           return [
             ...prev,
             {
               ...baseLayer,
-              x: Math.round(targetSlot.x + targetSlot.width / 2),
-              y: Math.round(targetSlot.y + targetSlot.height / 2),
-              width: Math.round(targetSlot.width),
-              height: Math.round(targetSlot.height),
+              x: fitted.x,
+              y: fitted.y,
+              width: fitted.width,
+              height: fitted.height,
+              scaleX: 1,
+              scaleY: 1,
+              rotation: 0,
+            },
+          ];
+        }
+        if (candidateSlots.length > 0) {
+          const existingImgs = prev.filter(
+            (l): l is ImageLayer => l.type === 'image' && l.visible
+          );
+          const emptySlot = candidateSlots.find(
+            (s) => !existingImgs.some((im) => isLayerCenterInsideSlot(im, s))
+          );
+          const targetSlot =
+            emptySlot ??
+            candidateSlots[
+              existingImgs.filter((im) =>
+                candidateSlots.some((s) => isLayerCenterInsideSlot(im, s))
+              ).length % candidateSlots.length
+            ];
+          const fitted = fitImageRectInsideSlot(dims, targetSlot);
+          return [
+            ...prev,
+            {
+              ...baseLayer,
+              x: fitted.x,
+              y: fitted.y,
+              width: fitted.width,
+              height: fitted.height,
               scaleX: 1,
               scaleY: 1,
               rotation: 0,
@@ -1781,24 +2112,47 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
           ];
         }
         return [...prev, baseLayer];
-      });
-      setSelectedLayerId(layerId);
-      setActiveTab('character');
+      };
 
-      if (previewSnappedLabel) {
-        setSaveNotice(
-          previewAllFull
-            ? `Автовыравнивание: «${name}» → ${previewSnappedLabel} (слоты заняты — можно поменять местами в «Слоях»)`
-            : `Автовыравнивание: «${name}» → ${previewSnappedLabel}`
+      if (isTargetAvatar) {
+        setAvatarScene((prev) => ({ ...prev, layers: applyLayerToPrev(prev.layers) }));
+      } else if (targetShowcase) {
+        setShowcases((prev) =>
+          prev.map((sc) =>
+            sc.id === targetShowcase.id
+              ? { ...sc, scene: { ...sc.scene, layers: applyLayerToPrev(sc.scene.layers) } }
+              : sc
+          )
         );
       }
 
+      if (resolvedZoneId !== activeZone) {
+        setActiveZone(resolvedZoneId);
+      }
+      setSelectedLayerId(layerId);
+      setActiveTab(isTargetAvatar ? 'avatar' : 'character');
+
+      if (previewSnappedLabel) {
+        setSaveNotice(
+          explicitSlot
+            ? `Добавлено в слот: «${name}» → ${previewSnappedLabel}`
+            : previewAllFull
+            ? `Автовыравнивание: «${name}» → ${previewSnappedLabel} (все слоты заняты — перетащите на нужный слот для замены)`
+            : `Автовыравнивание: «${name}» → ${previewSnappedLabel}`
+        );
+      } else if (targetShowcase && resolvedZoneId !== activeZone) {
+        setSaveNotice(`Добавлено в витрину «${targetShowcase.title}»: ${name}`);
+      } else {
+        setSaveNotice(`Добавлено: ${name}`);
+      }
+
       if (
-        activeZone !== 'avatar' &&
-        activeShowcase.mode === 'adaptive' &&
+        !isTargetAvatar &&
+        targetShowcase &&
+        targetShowcase.mode === 'adaptive' &&
         !previewSnappedLabel
       ) {
-        updateShowcaseById(activeShowcase.id, (prev) => ({
+        updateShowcaseById(targetShowcase.id, (prev) => ({
           ...prev,
           height: clampShowcaseHeight(
             (dims.height / dims.width) * STEAM_GRID.SHOWCASE_WIDTH
@@ -1806,13 +2160,25 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
         }));
       }
     },
-    [slots, setActiveLayers, activeZone, activeShowcase.mode, activeShowcase.id, updateShowcaseById, avatarScene.layers]
+    [
+      activeZone,
+      activeShowcase.id,
+      primaryShowcase,
+      avatarSlots,
+      stackedSlotsMap,
+      primarySlots,
+      updateShowcaseById,
+    ]
   );
 
   const showcasesRef = useRef<ShowcaseInstance[]>(showcases);
   useEffect(() => {
     showcasesRef.current = showcases;
   }, [showcases]);
+  const avatarSceneRef = useRef<ZoneSceneState>(avatarScene);
+  useEffect(() => {
+    avatarSceneRef.current = avatarScene;
+  }, [avatarScene]);
 
   // Consume batch of sliced fragments OR single image/GIF handed off from Media Slicer
   useEffect(() => {
@@ -2087,6 +2453,31 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
     void addImageLayerFromSource(url, file.name, file, file.type);
   };
 
+  const handleUploadImageLayers = async (
+    files: FileList | File[],
+    target?: CanvasFileDropTarget
+  ) => {
+    // Clear any outer page drag overlay state if the drop originated on the canvas
+    projectDragDepthRef.current = 0;
+    setDragOverlayMode(null);
+    setIsCanvasFileDragActive(false);
+
+    const list = Array.from(files).sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' })
+    );
+    const batchSlotAutoFit = list.length > 1;
+    for (const file of list) {
+      const url = URL.createObjectURL(file);
+      trackObjectUrl(url);
+      await addImageLayerFromSource(url, file.name, file, file.type, undefined, {
+        batchSlotAutoFit,
+        targetZoneId: target?.zoneId,
+        targetSlotId: batchSlotAutoFit ? undefined : target?.slotId,
+        dropWorldPos: batchSlotAutoFit ? undefined : target?.worldPos,
+      });
+    }
+  };
+
   const handleAddImageLayerUrl = (url: string) => {
     const name = url.split('/').pop() || 'Изображение';
     void addImageLayerFromSource(url, name);
@@ -2106,6 +2497,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
       orientation: 'horizontal' | 'stacked' | 'vertical';
       animMode: TextLayer['animMode'];
       animIntensity: number;
+      animSpeed?: number;
     }
   ) => {
     const bounds = getShowcaseBounds(slots);
@@ -2138,6 +2530,98 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
       );
     },
     [setActiveLayers]
+  );
+
+  const handleDropImageLayer = useCallback(
+    (id: string, dropX: number, dropY: number) => {
+      const currentLayers =
+        activeZone === 'avatar'
+          ? avatarScene.layers
+          : showcasesRef.current.find((s) => s.id === activeShowcase.id)?.scene.layers ?? [];
+      const dragged = currentLayers.find((l): l is ImageLayer => l.id === id && l.type === 'image');
+      if (!dragged) return;
+
+      if (activeZone === 'avatar' || slots.length <= 1 || !isSingleSlotSizedImage(dragged, slots)) {
+        handleUpdateLayer(id, { x: Math.round(dropX), y: Math.round(dropY) });
+        return;
+      }
+
+      const targetSlot = slots.find(
+        (s) => dropX >= s.x && dropX <= s.x + s.width && dropY >= s.y && dropY <= s.y + s.height
+      );
+      if (!targetSlot) {
+        handleUpdateLayer(id, { x: Math.round(dropX), y: Math.round(dropY) });
+        return;
+      }
+
+      const originSlot = slots.find((s) => isLayerCenterInsideSlot(dragged, s)) ?? null;
+      const occupant = currentLayers.find(
+        (l): l is ImageLayer =>
+          l.type === 'image' &&
+          l.visible &&
+          l.id !== id &&
+          isSingleSlotSizedImage(l, slots) &&
+          isLayerCenterInsideSlot(l, targetSlot)
+      );
+
+      setActiveLayers((prev) =>
+        prev.map((layer) => {
+          if (layer.id === id && layer.type === 'image') {
+            const fitted = fitImageRectInsideSlot(
+              {
+                width: layer.naturalWidth || layer.width,
+                height: layer.naturalHeight || layer.height,
+              },
+              targetSlot
+            );
+            return {
+              ...layer,
+              x: fitted.x,
+              y: fitted.y,
+              width: fitted.width,
+              height: fitted.height,
+              scaleX: 1,
+              scaleY: 1,
+              rotation: 0,
+            };
+          }
+          if (occupant && layer.id === occupant.id && layer.type === 'image') {
+            if (originSlot) {
+              const fittedBack = fitImageRectInsideSlot(
+                {
+                  width: layer.naturalWidth || layer.width,
+                  height: layer.naturalHeight || layer.height,
+                },
+                originSlot
+              );
+              return {
+                ...layer,
+                x: fittedBack.x,
+                y: fittedBack.y,
+                width: fittedBack.width,
+                height: fittedBack.height,
+                scaleX: 1,
+                scaleY: 1,
+                rotation: 0,
+              };
+            }
+            return {
+              ...layer,
+              x: Math.round(dragged.x),
+              y: Math.round(dragged.y),
+            };
+          }
+          return layer;
+        })
+      );
+
+      if (occupant) {
+        setSaveNotice(`Поменяли местами: «${dragged.name}» ⇄ «${occupant.name}»`);
+      } else {
+        setSaveNotice(`Выровнено по слоту: ${targetSlot.label}`);
+      }
+    },
+    [activeZone, activeShowcase.id, avatarScene.layers, slots, handleUpdateLayer, setActiveLayers]
   );
 
   const handleMoveGroup = (id: MainLayerGroupId, direction: 'up' | 'down') => {
@@ -2410,123 +2894,126 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
     });
   };
 
-  const handleExportClick = async () => {
-    setExportProgress({ percent: 2, label: 'Подготовка рендера...' });
-    setStatusResult(null);
-    try {
-      const extraZones: Array<{
-        id: BuilderZoneId;
-        label: string;
-        slots: typeof primarySlots;
-        scene: ZoneSceneState;
-      }> = [];
+  const buildResolvedStudioExportOpts = async (
+    onProgress: (percent: number, label: string) => void
+  ) => {
+    const extraZones: Array<{
+      id: BuilderZoneId;
+      label: string;
+      slots: typeof primarySlots;
+      scene: ZoneSceneState;
+      exportQuality?: ShowcaseExportQuality;
+    }> = [];
 
-      showcases.slice(1).forEach((sc, i) => {
-        const scSlots = stackedSlotsMap.get(sc.id) ?? [];
-        if (scSlots.length > 0) {
-          extraZones.push({
-            id: sc.id,
-            label: `${i + 2}. ${sc.title}`,
-            slots: scSlots,
-            scene: sc.scene,
-          });
-        }
-      });
-
-      if (avatarEnabled || avatarScene.layers.length > 0 || Boolean(steamAvatar?.gifUrl)) {
+    showcases.slice(1).forEach((sc, i) => {
+      const scSlots = stackedSlotsMap.get(sc.id) ?? [];
+      if (scSlots.length > 0) {
         extraZones.push({
-          id: 'avatar',
-          label: 'Аватар профиля (184×184)',
-          slots: avatarSlots,
-          scene: avatarScene,
+          id: sc.id,
+          label: `${i + 2}. ${sc.title}`,
+          slots: scSlots,
+          scene: sc.scene,
+          exportQuality: sc.exportQuality,
         });
       }
+    });
 
-      const first = showcases[0];
-      const activeTabName =
-        presetTabs.find((t) => t.id === activeTabId)?.name?.trim() || shareTitle.trim();
-      const baseSlug = slugifyProjectFilename(activeTabName || first.mode);
-      const zipName = `${baseSlug}-steam.zip`;
-      const showcasesMeta = showcases.map((sc) => ({
-        id: sc.id,
-        title: sc.title,
-        mode: sc.mode,
-        workshopRows: sc.workshopRows,
-        height: sc.height,
-        slots: stackedSlotsMap.get(sc.id) ?? [],
-      }));
+    if (avatarEnabled || avatarScene.layers.length > 0 || Boolean(steamAvatar?.gifUrl)) {
+      extraZones.push({
+        id: 'avatar',
+        label: 'Аватар профиля (184×184)',
+        slots: avatarSlots,
+        scene: avatarScene,
+      });
+    }
 
-      setExportProgress({ percent: 5, label: 'Уточнение ссылок Steam...' });
-      const bgShopInfo = extractSteamPointsShopInfo(background.url);
-      const avNeedLookup =
-        Boolean(steamAvatar?.gifUrl) &&
-        !(steamAvatar?.pointsShopUrl && /\/reward\/\d+/i.test(steamAvatar.pointsShopUrl)) &&
-        /\/images\/items\/\d+\//i.test(unwrapSteamMediaUrl(steamAvatar?.gifUrl || ''));
-      const frNeedLookup =
-        Boolean(steamAvatarFrame?.frameUrl) &&
-        !(
-          steamAvatarFrame?.pointsShopUrl &&
-          /\/reward\/\d+/i.test(steamAvatarFrame.pointsShopUrl)
-        ) &&
-        /\/images\/items\/\d+\//i.test(unwrapSteamMediaUrl(steamAvatarFrame?.frameUrl || ''));
-      const bgNeedLookup =
-        Boolean(background.url) &&
-        bgShopInfo.appid > 0 &&
-        isGenericSteamBackgroundName(background.name);
+    const first = showcases[0];
+    const activeTabName =
+      presetTabs.find((t) => t.id === activeTabId)?.name?.trim() || shareTitle.trim();
+    const baseSlug = slugifyProjectFilename(activeTabName || first.mode);
+    const zipName = `${baseSlug}-steam.zip`;
+    const showcasesMeta = showcases.map((sc) => ({
+      id: sc.id,
+      title: sc.title,
+      mode: sc.mode,
+      workshopRows: sc.workshopRows,
+      height: sc.height,
+      slots: stackedSlotsMap.get(sc.id) ?? [],
+    }));
 
-      const [bgLookup, avLookup, frLookup] = await Promise.all([
-        bgNeedLookup
-          ? lookupSteamRewardByMediaUrl(background.url, 'background')
-          : Promise.resolve(null),
-        avNeedLookup && steamAvatar
-          ? lookupSteamRewardByMediaUrl(steamAvatar.gifUrl, 'avatar')
-          : Promise.resolve(null),
-        frNeedLookup && steamAvatarFrame
-          ? lookupSteamRewardByMediaUrl(steamAvatarFrame.frameUrl, 'frame')
-          : Promise.resolve(null),
-      ]);
+    onProgress(5, 'Уточнение ссылок Steam...');
+    const bgShopInfo = extractSteamPointsShopInfo(background.url);
+    const avNeedLookup =
+      Boolean(steamAvatar?.gifUrl) &&
+      !(steamAvatar?.pointsShopUrl && /\/reward\/\d+/i.test(steamAvatar.pointsShopUrl)) &&
+      /\/images\/items\/\d+\//i.test(unwrapSteamMediaUrl(steamAvatar?.gifUrl || ''));
+    const frNeedLookup =
+      Boolean(steamAvatarFrame?.frameUrl) &&
+      !(
+        steamAvatarFrame?.pointsShopUrl &&
+        /\/reward\/\d+/i.test(steamAvatarFrame.pointsShopUrl)
+      ) &&
+      /\/images\/items\/\d+\//i.test(unwrapSteamMediaUrl(steamAvatarFrame?.frameUrl || ''));
+    const bgNeedLookup =
+      Boolean(background.url) &&
+      bgShopInfo.appid > 0 &&
+      isGenericSteamBackgroundName(background.name);
 
-      const resolvedBgAppId = bgLookup?.item?.appid || bgLookup?.appid || bgShopInfo.appid;
-      const resolvedBgName = bgLookup?.item?.name || background.name;
-      const resolvedBackground: BackgroundState =
-        resolvedBgName !== background.name
-          ? { ...background, name: resolvedBgName }
-          : background;
-      const resolvedBgPointsShopUrl = bgLookup?.item?.pointsShopUrl
-        ? bgLookup.item.pointsShopUrl
-        : resolvedBgAppId > 0
-        ? `https://store.steampowered.com/points/shop/app/${resolvedBgAppId}`
-        : '';
-      const resolvedBgMarketUrl = buildAccurateSteamBackgroundMarketUrl(
-        resolvedBgName,
-        bgLookup?.item?.game
-      );
+    const [bgLookup, avLookup, frLookup] = await Promise.all([
+      bgNeedLookup
+        ? lookupSteamRewardByMediaUrl(background.url, 'background')
+        : Promise.resolve(null),
+      avNeedLookup && steamAvatar
+        ? lookupSteamRewardByMediaUrl(steamAvatar.gifUrl, 'avatar')
+        : Promise.resolve(null),
+      frNeedLookup && steamAvatarFrame
+        ? lookupSteamRewardByMediaUrl(steamAvatarFrame.frameUrl, 'frame')
+        : Promise.resolve(null),
+    ]);
 
-      const resolvedSteamAvatar =
-        steamAvatar && avLookup?.item
-          ? {
-              ...steamAvatar,
-              appid: avLookup.item.appid,
-              defid: avLookup.item.defid,
-              name: avLookup.item.name || steamAvatar.name,
-              game: avLookup.item.game || steamAvatar.game,
-              pointsShopUrl: avLookup.item.pointsShopUrl,
-            }
-          : steamAvatar ?? null;
+    const resolvedBgAppId = bgLookup?.item?.appid || bgLookup?.appid || bgShopInfo.appid;
+    const resolvedBgName = bgLookup?.item?.name || background.name;
+    const resolvedBackground: BackgroundState =
+      resolvedBgName !== background.name
+        ? { ...background, name: resolvedBgName }
+        : background;
+    const resolvedBgPointsShopUrl = bgLookup?.item?.pointsShopUrl
+      ? bgLookup.item.pointsShopUrl
+      : resolvedBgAppId > 0
+      ? `https://store.steampowered.com/points/shop/app/${resolvedBgAppId}`
+      : '';
+    const resolvedBgMarketUrl = buildAccurateSteamBackgroundMarketUrl(
+      resolvedBgName,
+      bgLookup?.item?.game
+    );
 
-      const resolvedSteamAvatarFrame =
-        steamAvatarFrame && frLookup?.item
-          ? {
-              ...steamAvatarFrame,
-              appid: frLookup.item.appid,
-              defid: frLookup.item.defid,
-              name: frLookup.item.name || steamAvatarFrame.name,
-              game: frLookup.item.game || steamAvatarFrame.game,
-              pointsShopUrl: frLookup.item.pointsShopUrl,
-            }
-          : steamAvatarFrame ?? null;
+    const resolvedSteamAvatar =
+      steamAvatar && avLookup?.item
+        ? {
+            ...steamAvatar,
+            appid: avLookup.item.appid,
+            defid: avLookup.item.defid,
+            name: avLookup.item.name || steamAvatar.name,
+            game: avLookup.item.game || steamAvatar.game,
+            pointsShopUrl: avLookup.item.pointsShopUrl,
+          }
+        : steamAvatar ?? null;
 
-      const result = await exportStudioToZip({
+    const resolvedSteamAvatarFrame =
+      steamAvatarFrame && frLookup?.item
+        ? {
+            ...steamAvatarFrame,
+            appid: frLookup.item.appid,
+            defid: frLookup.item.defid,
+            name: frLookup.item.name || steamAvatarFrame.name,
+            game: frLookup.item.game || steamAvatarFrame.game,
+            pointsShopUrl: frLookup.item.pointsShopUrl,
+          }
+        : steamAvatarFrame ?? null;
+
+    return {
+      zipName,
+      options: {
         slots: primarySlots,
         zipFilename: zipName,
         mode: first.mode,
@@ -2540,6 +3027,8 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
         frameSettings: first.scene.frameSettings,
         effectSettings: first.scene.effectSettings,
         glitchSettings: first.scene.glitchSettings,
+        exportQuality: first.exportQuality,
+        gifLoopSettings,
         extraZones,
         steamAvatar: resolvedSteamAvatar,
         steamAvatarFrame: resolvedSteamAvatarFrame,
@@ -2549,8 +3038,19 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
           marketUrl: resolvedBgMarketUrl,
         },
         showcasesMeta,
-        onProgress: (percent, label) => setExportProgress({ percent, label }),
-      });
+        onProgress,
+      },
+    };
+  };
+
+  const handleExportClick = async () => {
+    setExportProgress({ percent: 2, label: 'Подготовка рендера...' });
+    setStatusResult(null);
+    try {
+      const { zipName, options } = await buildResolvedStudioExportOpts((percent, label) =>
+        setExportProgress({ percent, label })
+      );
+      const result = await exportStudioToZip(options);
 
       const overCount = result.files.filter((f) => f.overLimit).length;
       setStatusResult({
@@ -2573,6 +3073,58 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
         text: `Не удалось экспортировать витрину: ${message} Если используется внешний URL, проверьте CORS или загрузите файл с ПК.`,
       });
     } finally {
+      window.setTimeout(() => setExportProgress(null), 500);
+    }
+  };
+
+  const handleExportProjectPackage = async () => {
+    setIsExportingPackage(true);
+    setExportProgress({ percent: 2, label: 'Подготовка проекта и рендера витрины...' });
+    setStatusResult(null);
+    try {
+      let renderedShowcaseZipBlob: Blob | undefined;
+      try {
+        const { options } = await buildResolvedStudioExportOpts((percent, label) =>
+          setExportProgress({
+            percent: Math.min(82, Math.round(percent * 0.82)),
+            label,
+          })
+        );
+        const rendered = await exportStudioToZip({
+          ...options,
+          skipDownload: true,
+        });
+        renderedShowcaseZipBlob = rendered.zipBlob;
+      } catch {
+        // Still save editable project & source assets if rendering hits a CORS error
+        renderedShowcaseZipBlob = undefined;
+      }
+
+      const res = await exportPresetPackageZip(
+        buildDraftPayload(),
+        shareTitle,
+        shareAuthor,
+        {
+          renderedShowcaseZipBlob,
+          onProgress: (percent, label) => setExportProgress({ percent, label }),
+        }
+      );
+      setSaveNotice(
+        `Сохранён проект ${res.filename} (медиа: ${res.assetCount}, витрина: ${res.showcaseFileCount})`
+      );
+      setStatusResult({
+        type: 'success',
+        text: `Проект ${res.filename} сохранён (исходных файлов: ${res.assetCount}, готовой витрины: ${res.showcaseFileCount}).`,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Неизвестная ошибка сохранения проекта.';
+      setStatusResult({
+        type: 'error',
+        text: `Не удалось сохранить проект: ${message}`,
+      });
+    } finally {
+      setIsExportingPackage(false);
       window.setTimeout(() => setExportProgress(null), 500);
     }
   };
@@ -2637,6 +3189,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
         if (p.steamAvatar !== undefined) setSteamAvatar(p.steamAvatar);
         if (p.steamAvatarFrame !== undefined) setSteamAvatarFrame(p.steamAvatarFrame);
         if (p.steamProfileMeta !== undefined) setSteamProfileMeta(p.steamProfileMeta);
+        if (p.gifLoopSettings) setGifLoopSettings(p.gifLoopSettings);
 
         setShareTitle(result.name);
         setShowShareModal(false);
@@ -2661,15 +3214,18 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
   );
 
   const handleBuilderDragEnter = (e: React.DragEvent) => {
-    if (!e.dataTransfer?.types?.includes('Files')) return;
+    const mode = classifyDraggedFiles(e.dataTransfer);
+    if (!mode) return;
     e.preventDefault();
     projectDragDepthRef.current += 1;
-    setIsDraggingProject(true);
+    setDragOverlayMode(mode);
   };
 
   const handleBuilderDragOver = (e: React.DragEvent) => {
-    if (!e.dataTransfer?.types?.includes('Files')) return;
+    const mode = classifyDraggedFiles(e.dataTransfer);
+    if (!mode) return;
     e.preventDefault();
+    setDragOverlayMode((prev) => (prev === mode ? prev : mode));
   };
 
   const handleBuilderDragLeave = (e: React.DragEvent) => {
@@ -2677,7 +3233,8 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
     e.preventDefault();
     projectDragDepthRef.current = Math.max(0, projectDragDepthRef.current - 1);
     if (projectDragDepthRef.current === 0) {
-      setIsDraggingProject(false);
+      setDragOverlayMode(null);
+      setIsCanvasFileDragActive(false);
     }
   };
 
@@ -2685,10 +3242,24 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
     if (!e.dataTransfer?.types?.includes('Files')) return;
     e.preventDefault();
     projectDragDepthRef.current = 0;
-    setIsDraggingProject(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) {
-      void handleImportProjectFile(file);
+    setDragOverlayMode(null);
+    setIsCanvasFileDragActive(false);
+    const files = Array.from(e.dataTransfer.files || []);
+    const imageFiles = files.filter(isImageOrGifFile);
+    if (imageFiles.length > 0) {
+      void handleUploadImageLayers(imageFiles);
+      return;
+    }
+    const projectFile = files.find(isProjectArchiveFile);
+    if (projectFile) {
+      void handleImportProjectFile(projectFile);
+      return;
+    }
+    if (files.length > 0) {
+      setStatusResult({
+        type: 'error',
+        text: 'Поддерживаются изображения/GIF (.gif, .png, .jpg, .webp) и файлы проекта (.zip / .json).',
+      });
     }
   };
 
@@ -2715,16 +3286,30 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
         }}
       />
 
-      {isDraggingProject && (
+      {dragOverlayMode && !(dragOverlayMode === 'image' && isCanvasFileDragActive) && (
         <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-[#090a0d]/80 backdrop-blur-sm p-6">
           <div className="flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-[#66c0f4] bg-[#141416] px-10 py-8 text-center shadow-2xl">
-            <FileArchive className="h-10 w-10 text-[#66c0f4]" />
-            <p className="font-display text-base font-semibold text-white">
-              Отпустите файл проекта (.zip / .json)
-            </p>
-            <p className="text-xs text-[#a1a1aa]">
-              Откроется в конструкторе со всеми витринами, слоями, эффектами и медиа
-            </p>
+            {dragOverlayMode === 'project' ? (
+              <>
+                <FileArchive className="h-10 w-10 text-[#66c0f4]" />
+                <p className="font-display text-base font-semibold text-white">
+                  Отпустите файл проекта (.zip / .json)
+                </p>
+                <p className="text-xs text-[#a1a1aa]">
+                  Откроется в конструкторе со всеми витринами, слоями, эффектами и медиа
+                </p>
+              </>
+            ) : (
+              <>
+                <ImagePlus className="h-10 w-10 text-[#66c0f4]" />
+                <p className="font-display text-base font-semibold text-white">
+                  Отпустите GIF или изображение
+                </p>
+                <p className="text-xs text-[#a1a1aa]">
+                  Добавится на текущую витрину «{activeZone === 'avatar' ? 'Аватар' : activeShowcase.title}» (или наведите прямо на нужный слот)
+                </p>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -2748,6 +3333,21 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
             >
               <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[#66c0f4]" />
               <span className="hidden md:inline">Импорт профиля</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowQualityModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.14] bg-[#1c1c1f] px-2.5 sm:px-3 py-2 text-xs font-medium text-[#e4e4e7] hover:border-white/30 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title="Настройки качества витрин и длительности цикла анимации"
+            >
+              <Settings className="h-3.5 w-3.5 shrink-0 text-[#a1a1aa]" />
+              <span className="hidden md:inline">Настройки</span>
+              {bgVideoDurationSec !== null && (
+                <span className="font-mono text-[10px] tabular-nums text-[#66c0f4]">
+                  {bgVideoDurationSec.toFixed(1)}с
+                </span>
+              )}
             </button>
 
             <button
@@ -2928,6 +3528,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
             onOpenProfileImport={() => setShowProfileImportModal(true)}
             layers={activeScene.layers}
             onUploadImageLayer={handleUploadImageLayer}
+            onUploadImageLayers={handleUploadImageLayers}
             onAddImageLayerUrl={handleAddImageLayerUrl}
             onAddTextLayer={handleAddTextLayer}
             selectedLayer={selectedLayer}
@@ -3025,9 +3626,10 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                       type="button"
                       disabled={activeShowcase.mode === 'adaptive'}
                       onClick={handleFitHeightToBg}
+                      title="Растянуть высоту витрины до нижнего края фона Steam (убирает пустое место снизу)"
                       className="rounded-lg border border-white/[0.1] bg-[#0d0d0f] px-2.5 py-1 text-[11px] font-medium text-white hover:border-white/30 disabled:opacity-40 cursor-pointer"
                     >
-                      Как фон
+                      До низа фона
                     </button>
                     <button
                       type="button"
@@ -3149,6 +3751,8 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                       setActiveZone(sc.id);
                       setActiveTab((prev) => (prev === 'avatar' ? 'background' : prev));
                       setSelectedLayerId(null);
+                      setViewMode('focus');
+                      setFocusRowIndex(null);
                     }}
                     className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 text-xs font-medium whitespace-nowrap cursor-pointer"
                     title={`${idx + 1}. ${sc.title} (${sc.height} px)`}
@@ -3511,9 +4115,9 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                       type="button"
                       onClick={handleFitHeightToBg}
                       className="text-[11px] font-medium text-[#66c0f4] hover:text-white cursor-pointer"
-                      title="Подогнать высоту витрины под низ текущего фона Steam"
+                      title="Растянуть высоту витрины до нижнего края фона Steam (убирает пустое место снизу)"
                     >
-                      Как фон
+                      До низа фона
                     </button>
                     <button
                       type="button"
@@ -3558,18 +4162,19 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                 )}
 
                 {activeShowcase.mode === 'workshop' && (
-                  <div className="flex items-center gap-1 border-l border-white/[0.08] pl-3">
+                  <div className="flex flex-wrap items-center gap-1 border-l border-white/[0.08] pl-3">
                     <span className="text-[#a1a1aa] mr-0.5">Ряды:</span>
                     {([1, 2, 3] as WorkshopRows[]).map((r) => (
                       <button
                         key={r}
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          setFocusRowIndex(null);
                           updateShowcaseById(activeShowcase.id, (prev) => ({
                             ...prev,
                             workshopRows: r,
-                          }))
-                        }
+                          }));
+                        }}
                         className={`rounded px-1.5 py-0.5 font-mono text-[11px] cursor-pointer ${
                           activeShowcase.workshopRows === r
                             ? 'bg-white text-[#0d0d0f] font-semibold'
@@ -3579,6 +4184,44 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                         {r}
                       </button>
                     ))}
+
+                    {activeShowcase.workshopRows > 1 && (
+                      <div className="flex items-center gap-1 border-l border-white/[0.08] pl-2.5 ml-1.5">
+                        <span className="text-[#a1a1aa] mr-0.5">Зум:</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setViewMode('focus');
+                            setFocusRowIndex(null);
+                          }}
+                          className={`rounded px-1.5 py-0.5 text-[11px] cursor-pointer ${
+                            viewMode === 'focus' && focusRowIndex === null
+                              ? 'bg-[#66c0f4] text-[#0d0d0f] font-semibold'
+                              : 'bg-[#18181b] text-[#a1a1aa] hover:text-white'
+                          }`}
+                        >
+                          Все
+                        </button>
+                        {Array.from({ length: activeShowcase.workshopRows }).map((_, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => {
+                              setViewMode('focus');
+                              setFocusRowIndex(idx);
+                            }}
+                            title={`Приблизить ряд ${idx + 1} на всю ширину`}
+                            className={`rounded px-1.5 py-0.5 text-[11px] cursor-pointer whitespace-nowrap ${
+                              viewMode === 'focus' && focusRowIndex === idx
+                                ? 'bg-[#66c0f4] text-[#0d0d0f] font-semibold'
+                                : 'bg-[#18181b] text-[#a1a1aa] hover:text-white'
+                            }`}
+                          >
+                            Ряд {idx + 1}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -3645,16 +4288,81 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                       {f.name}: {formatFileSizeMb(f.sizeBytes)}
                     </span>
                   ))}
-                  {anyOverLimit && (
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('gif-compressor')}
-                      className="inline-flex items-center gap-1 rounded-full bg-[#f59e0b] px-2.5 py-0.5 font-sans text-[10px] font-semibold text-[#0d0d0f] cursor-pointer"
-                    >
-                      <Minimize className="h-3 w-3" />
-                      <span>Сжать GIF</span>
-                    </button>
-                  )}
+                  {anyOverLimit && (() => {
+                    const overZoneIds = Array.from(
+                      new Set(
+                        (statusResult.files ?? [])
+                          .filter((f) => f.overLimit)
+                          .map((f) => f.zoneId || showcases[0]?.id)
+                          .filter((id): id is string => Boolean(id))
+                      )
+                    );
+                    const targetSc =
+                      showcases.find((s) => overZoneIds.includes(s.id)) ?? showcases[0];
+                    const canSplitTriple =
+                      targetSc && targetSc.mode !== 'triple' && targetSc.mode !== 'workshop';
+                    const canSplitWorkshop = targetSc && targetSc.mode !== 'workshop';
+                    return (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1 font-sans">
+                        {canSplitTriple && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateShowcaseById(targetSc.id, (prev) => ({
+                                ...prev,
+                                mode: 'triple',
+                                title: getDefaultShowcaseTitle('triple'),
+                              }));
+                              setActiveZone(targetSc.id);
+                              setStatusResult({
+                                type: 'success',
+                                text: `Витрина «${targetSc.title}» разделена на Тройную (3 файла) — можно сохранять в максимальном качестве.`,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-full bg-[#f59e0b] px-2.5 py-0.5 text-[10px] font-semibold text-[#0d0d0f] hover:bg-[#fbbf24] cursor-pointer"
+                          >
+                            <span>Разбить на Тройную (3)</span>
+                          </button>
+                        )}
+                        {canSplitWorkshop && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateShowcaseById(targetSc.id, (prev) => ({
+                                ...prev,
+                                mode: 'workshop',
+                                title: getDefaultShowcaseTitle('workshop'),
+                              }));
+                              setActiveZone(targetSc.id);
+                              setStatusResult({
+                                type: 'success',
+                                text: `Витрина «${targetSc.title}» разделена на Мастерскую (5 колонок) — вес делится между файлами.`,
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-full bg-[#66c0f4] px-2.5 py-0.5 text-[10px] font-semibold text-[#0d0d0f] hover:bg-[#9bd6f8] cursor-pointer"
+                          >
+                            <span>Разбить на Мастерскую (5)</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setShowQualityModal(true)}
+                          className="inline-flex items-center gap-1 rounded-full border border-white/[0.18] bg-[#1f1f24] px-2.5 py-0.5 text-[10px] font-medium text-white hover:bg-[#2a2a31] cursor-pointer"
+                        >
+                          <Settings className="h-3 w-3" />
+                          <span>Качество витрин</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('gif-compressor')}
+                          className="inline-flex items-center gap-1 rounded-full border border-[#f59e0b]/40 bg-transparent px-2.5 py-0.5 text-[10px] font-medium text-[#fde68a] hover:bg-[#f59e0b]/15 cursor-pointer"
+                        >
+                          <Minimize className="h-3 w-3" />
+                          <span>Сжать GIF</span>
+                        </button>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
             </div>
@@ -3702,6 +4410,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
             steamProfileName={steamProfileMeta?.personaName}
             steamProfileLevel={steamProfileMeta?.level ?? null}
             viewMode={viewMode}
+            focusRowIndex={activeShowcase.mode === 'workshop' ? focusRowIndex : null}
             showcaseHeight={activeShowcase.height}
             allowVerticalResize={
               activeZone !== 'avatar' && activeShowcase.mode !== 'adaptive'
@@ -3714,15 +4423,19 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
             secondaryShowcaseSlots={[]}
             activeZoneId={activeZone}
             inactiveZones={inactiveZones}
+            onDropImageLayer={handleDropImageLayer}
             onSelectZone={(z) => {
               setActiveZone(z);
               setActiveTab((prev) =>
                 z === 'avatar' ? 'avatar' : prev === 'avatar' ? 'background' : prev
               );
               setSelectedLayerId(null);
+              setViewMode('focus');
             }}
             activeTab={activeTab === 'avatar' ? 'background' : activeTab}
             onChangeEffectSettings={updateActiveEffectSettings}
+            onDropImageFiles={handleUploadImageLayers}
+            onFileDragActiveChange={setIsCanvasFileDragActive}
           />
 
           {/* Subtle unboxed meta footer + quick height input */}
@@ -3737,26 +4450,26 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                   .map((s) => `${s.width}×${s.height}`)
                   .join(' + ')}
               </span>
-              {activeZone !== 'avatar' && activeShowcase.mode !== 'adaptive' && (
-                <>
-                  <span>·</span>
-                  <button
-                    type="button"
-                    onClick={handleFitHeightToBg}
-                    className="font-sans text-[11px] text-[#66c0f4] hover:text-white cursor-pointer"
-                    title="Подогнать высоту витрины под низ текущего фона Steam"
-                  >
-                    Высота как фон
-                  </button>
-                </>
-              )}
             </div>
-            <span className={activeZone === 'avatar' ? 'text-[#66c0f4]' : sceneIsAnimated ? 'text-white' : ''}>
+            <span
+              title={
+                activeZone === 'avatar'
+                  ? 'Аватар Steam всегда экспортируется как PNG 184×184'
+                  : activeShowcaseFormat?.reason
+              }
+              className={
+                activeZone === 'avatar'
+                  ? 'text-[#66c0f4]'
+                  : sceneIsAnimated
+                  ? 'text-white'
+                  : 'text-[#22c55e]'
+              }
+            >
               {activeZone === 'avatar'
                 ? 'Аватар: PNG (статика 184×184)'
                 : sceneIsAnimated
-                ? 'Экспорт: GIF (анимация)'
-                : 'Экспорт: PNG (статика)'}
+                ? 'Эта витрина: GIF (анимация)'
+                : 'Эта витрина: PNG (статика)'}
             </span>
           </div>
         </div>
@@ -3926,33 +4639,17 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                       <h3 className="text-sm font-semibold">Весь проект (.zip)</h3>
                     </div>
                     <p className="text-[11px] leading-relaxed text-[#a1a1aa]">
-                      Все настройки, слои, эффекты, аватар, рамка и исходные медиа — чтобы вернуться и доработать макет.
+                      Все настройки, слои, эффекты, аватар, рамка, исходные медиа (включая фон) и готовая собранная витрина (<span className="font-mono text-[#d4d4d8]">showcase/</span>).
                     </p>
                     <p className="font-mono text-[10px] tabular-nums text-[#71717a]">
-                      {showcases.length} витр. · {totalLayers} слоёв · {localMediaCount} файл.
+                      {showcases.length} витр. · {totalLayers} слоёв · {localMediaCount} локал. файл.
                     </p>
                   </div>
                   <div className="flex gap-2">
                     <button
                       type="button"
                       disabled={isExportingPackage}
-                      onClick={async () => {
-                        setIsExportingPackage(true);
-                        try {
-                          const res = await exportPresetPackageZip(
-                            buildDraftPayload(),
-                            shareTitle,
-                            shareAuthor
-                          );
-                          setSaveNotice(`Сохранён проект ${res.filename} (файлов: ${res.assetCount})`);
-                          setStatusResult({
-                            type: 'success',
-                            text: `Проект ${res.filename} сохранён (медиафайлов: ${res.assetCount}).`,
-                          });
-                        } finally {
-                          setIsExportingPackage(false);
-                        }
-                      }}
+                      onClick={() => void handleExportProjectPackage()}
                       className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-full bg-[#1f1f24] border border-white/[0.14] px-3 py-2.5 text-xs font-semibold text-white hover:bg-[#2a2a31] disabled:opacity-60 cursor-pointer whitespace-nowrap"
                     >
                       <FileArchive className="h-3.5 w-3.5" />
@@ -3969,6 +4666,92 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                       <span>{isImportingProject ? '...' : 'Открыть'}</span>
                     </button>
                   </div>
+                </div>
+              </div>
+
+              {/* Per-showcase export format explanation (PNG vs GIF) */}
+              <div className="rounded-xl border border-white/[0.08] bg-[#0d0d0f] p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-white">
+                    Формат файлов по витринам
+                  </span>
+                  <span className="text-[10px] text-[#71717a]">
+                    PNG — если фон статичный или закрыт картинкой
+                  </span>
+                </div>
+
+                <div className="space-y-1.5">
+                  {showcaseExportFormats.map((item) => {
+                    const isGif = item.analysis.format === 'gif';
+                    const canOptimizeToPng =
+                      isGif &&
+                      (item.analysis.hasPartialStaticCoverage ||
+                        item.analysis.hasTransparentCoverImage) &&
+                      item.analysis.reasons.length === 1;
+                    return (
+                      <div
+                        key={item.id}
+                        className="flex items-start justify-between gap-2.5 rounded-lg border border-white/[0.06] bg-[#141416] px-3 py-2"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`inline-flex shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${
+                                isGif
+                                  ? 'bg-[#66c0f4]/15 text-[#66c0f4] border border-[#66c0f4]/30'
+                                  : 'bg-[#22c55e]/15 text-[#22c55e] border border-[#22c55e]/30'
+                              }`}
+                            >
+                              {item.analysis.format}
+                            </span>
+                            <span className="truncate text-xs font-medium text-white">
+                              {item.index}. {item.title}
+                            </span>
+                          </div>
+                          <p className="text-[11px] leading-snug text-[#a1a1aa]">
+                            {item.analysis.reason}
+                          </p>
+                          {canOptimizeToPng && (
+                            <p className="text-[10px] leading-snug text-amber-300/90">
+                              Чтобы сохранить как лёгкий PNG: растяните картинку на всю область витрины без прозрачных дыр или выберите статичный фон.
+                            </p>
+                          )}
+                        </div>
+                        {canOptimizeToPng && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveZone(item.id);
+                              setActiveTab('character');
+                              setShowShareModal(false);
+                              setViewMode('focus');
+                            }}
+                            className="shrink-0 rounded-lg border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-[10px] font-medium text-amber-200 hover:bg-amber-400/20 cursor-pointer whitespace-nowrap"
+                          >
+                            Поправить
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {avatarEnabled && (
+                    <div className="flex items-start justify-between gap-2.5 rounded-lg border border-white/[0.06] bg-[#141416] px-3 py-2">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="inline-flex shrink-0 rounded border border-[#22c55e]/30 bg-[#22c55e]/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-[#22c55e]">
+                            png
+                          </span>
+                          <span className="truncate text-xs font-medium text-white">
+                            Аватар
+                          </span>
+                        </div>
+                        <p className="text-[11px] leading-snug text-[#a1a1aa]">
+                          Steam принимает пользовательские аватары только в статичном PNG (184×184).
+                        </p>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -3991,7 +4774,7 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
 
               {statusResult && (
                 <div
-                  className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+                  className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-2 ${
                     statusResult.type === 'success'
                       ? anyOverLimit
                         ? 'border-[#f59e0b]/40 bg-[#f59e0b]/10 text-[#fde68a]'
@@ -3999,7 +4782,84 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
                       : 'border-[#f43f5e]/40 bg-[#f43f5e]/10 text-[#fecdd3]'
                   }`}
                 >
-                  {statusResult.text}
+                  <div>{statusResult.text}</div>
+                  {anyOverLimit && (() => {
+                    const overZoneIds = Array.from(
+                      new Set(
+                        (statusResult.files ?? [])
+                          .filter((f) => f.overLimit)
+                          .map((f) => f.zoneId || showcases[0]?.id)
+                          .filter((id): id is string => Boolean(id))
+                      )
+                    );
+                    const targetSc =
+                      showcases.find((s) => overZoneIds.includes(s.id)) ?? showcases[0];
+                    const canSplitTriple =
+                      targetSc && targetSc.mode !== 'triple' && targetSc.mode !== 'workshop';
+                    const canSplitWorkshop = targetSc && targetSc.mode !== 'workshop';
+                    return (
+                      <div className="space-y-1.5">
+                        <p className="text-[11px] text-[#fde68a]/90">
+                          Чтобы не портить качество, разделите витрину на несколько файлов или настройте её параметры:
+                        </p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {canSplitTriple && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                updateShowcaseById(targetSc.id, (prev) => ({
+                                  ...prev,
+                                  mode: 'triple',
+                                  title: getDefaultShowcaseTitle('triple'),
+                                }));
+                                setActiveZone(targetSc.id);
+                                setShowShareModal(false);
+                                setStatusResult({
+                                  type: 'success',
+                                  text: `Витрина «${targetSc.title}» разделена на Тройную (3 файла) — можно сохранять в максимальном качестве.`,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 rounded-full bg-[#f59e0b] px-3 py-1 text-[11px] font-semibold text-[#0d0d0f] hover:bg-[#fbbf24] cursor-pointer"
+                            >
+                              <span>В Тройную (3 файла)</span>
+                            </button>
+                          )}
+                          {canSplitWorkshop && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                updateShowcaseById(targetSc.id, (prev) => ({
+                                  ...prev,
+                                  mode: 'workshop',
+                                  title: getDefaultShowcaseTitle('workshop'),
+                                }));
+                                setActiveZone(targetSc.id);
+                                setShowShareModal(false);
+                                setStatusResult({
+                                  type: 'success',
+                                  text: `Витрина «${targetSc.title}» разделена на Мастерскую (5 колонок).`,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 rounded-full bg-[#66c0f4] px-3 py-1 text-[11px] font-semibold text-[#0d0d0f] hover:bg-[#9bd6f8] cursor-pointer"
+                            >
+                              <span>В Мастерскую (5 колонок)</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowShareModal(false);
+                              setShowQualityModal(true);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-full border border-white/[0.18] bg-[#1f1f24] px-3 py-1 text-[11px] font-medium text-white hover:bg-[#2a2a31] cursor-pointer"
+                          >
+                            <Settings className="h-3.5 w-3.5" />
+                            <span>Качество витрин</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 
@@ -4083,6 +4943,327 @@ export function BuilderPage({ onNavigate }: BuilderPageProps) {
           </div>
         );
       })()}
+
+      {showQualityModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Настройки качества витрин и цикла"
+          onClick={() => setShowQualityModal(false)}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[86vh] overflow-y-auto rounded-2xl border border-white/[0.1] bg-[#141416] p-5 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-semibold text-white">
+                  Настройки витрин и цикла
+                </h2>
+                <p className="text-xs text-[#a1a1aa]">
+                  Синхронизация длительности с фоном Steam и индивидуальное качество каждой витрины при экспорте.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowQualityModal(false)}
+                className="text-[#a1a1aa] hover:text-white cursor-pointer"
+                aria-label="Закрыть настройки"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Loop duration sync section */}
+            <div className="rounded-xl border border-white/[0.08] bg-[#0d0d0f] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-semibold text-white">Длительность цикла анимации</h3>
+                  <p className="text-[11px] text-[#71717a]">
+                    {background.isVideo
+                      ? bgVideoDurationSec !== null
+                        ? `Обнаружена петля фона Steam: ${bgVideoDurationSec.toFixed(2).replace(/\.?0+$/, '')} с`
+                        : 'Определение длительности видеофона...'
+                      : 'Текущий фон статичный — используется длительность вручную.'}
+                  </p>
+                </div>
+                {background.isVideo && bgVideoDurationSec !== null && (
+                  <span className="rounded-full border border-[#66c0f4]/35 bg-[#66c0f4]/10 px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums text-[#9bd6f8]">
+                    Фон: {bgVideoDurationSec.toFixed(2).replace(/\.?0+$/, '')} с
+                  </span>
+                )}
+              </div>
+
+              <label className="flex items-center justify-between gap-3 rounded-lg border border-white/[0.06] bg-[#141416] px-3 py-2.5 cursor-pointer">
+                <div className="space-y-0.5">
+                  <span className="block text-xs font-medium text-white">
+                    Подстраивать под петлю фона
+                  </span>
+                  <span className="block text-[10px] text-[#71717a]">
+                    Витрины экспортируются с той же длиной цикла, что и анимированный фон — без лишних повторов и рассинхрона.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={gifLoopSettings.matchBackgroundLoop}
+                  onClick={() =>
+                    setGifLoopSettings((prev) => ({
+                      ...prev,
+                      matchBackgroundLoop: !prev.matchBackgroundLoop,
+                    }))
+                  }
+                  className={`relative h-5 w-9 shrink-0 rounded-full transition-colors cursor-pointer ${
+                    gifLoopSettings.matchBackgroundLoop ? 'bg-[#66c0f4]' : 'bg-[#27272a]'
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 left-0 h-4 w-4 rounded-full bg-white transition-transform ${
+                      gifLoopSettings.matchBackgroundLoop ? 'translate-x-[18px]' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
+              </label>
+
+              {(!gifLoopSettings.matchBackgroundLoop || !background.isVideo) && (
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-[#a1a1aa]">Длительность GIF вручную</span>
+                    <span className="font-mono tabular-nums text-white font-semibold">
+                      {gifLoopSettings.manualDurationSec.toFixed(1)} с
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={10}
+                    step={0.5}
+                    value={gifLoopSettings.manualDurationSec}
+                    onChange={(e) =>
+                      setGifLoopSettings((prev) => ({
+                        ...prev,
+                        manualDurationSec: Number(e.target.value),
+                      }))
+                    }
+                    className="w-full accent-white cursor-pointer"
+                  />
+                  <div className="flex flex-wrap gap-1.5">
+                    {[1, 2, 3, 4, 6].map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() =>
+                          setGifLoopSettings((prev) => ({ ...prev, manualDurationSec: sec }))
+                        }
+                        className={`rounded-md px-2 py-1 font-mono text-[10px] cursor-pointer ${
+                          Math.abs(gifLoopSettings.manualDurationSec - sec) < 0.05
+                            ? 'bg-white text-[#0d0d0f] font-semibold'
+                            : 'bg-[#1f1f24] text-[#a1a1aa] hover:text-white'
+                        }`}
+                      >
+                        {sec} с
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Per-showcase quality cards */}
+            <div className="space-y-2.5">
+              <h3 className="text-xs font-semibold text-white">Качество каждой витрины</h3>
+              <div className="space-y-2.5">
+                {showcases.map((sc, idx) => {
+                  const q: ShowcaseExportQuality = sc.exportQuality ?? {
+                    preset: 'max',
+                    maxColors: 256,
+                    fps: 20,
+                    dither: 'full',
+                  };
+                  const resolved = resolveShowcaseQuality(q);
+                  const effDur =
+                    gifLoopSettings.matchBackgroundLoop &&
+                    background.isVideo &&
+                    bgVideoDurationSec !== null
+                      ? bgVideoDurationSec
+                      : gifLoopSettings.manualDurationSec;
+                  const estFrames = Math.max(4, Math.min(180, Math.round(effDur * resolved.fps)));
+                  const updateQuality = (next: ShowcaseExportQuality) =>
+                    updateShowcaseById(sc.id, (prev) => ({ ...prev, exportQuality: next }));
+                  const applyPreset = (preset: ShowcaseQualityPreset) => {
+                    if (preset === 'max') {
+                      updateQuality({ preset: 'max', maxColors: 256, fps: 20, dither: 'full' });
+                    } else if (preset === 'balanced') {
+                      updateQuality({
+                        preset: 'balanced',
+                        maxColors: 256,
+                        fps: 15,
+                        dither: 'soft',
+                      });
+                    } else if (preset === 'compact') {
+                      updateQuality({
+                        preset: 'compact',
+                        maxColors: 128,
+                        fps: 12,
+                        dither: 'soft',
+                      });
+                    }
+                  };
+
+                  return (
+                    <div
+                      key={sc.id}
+                      className="rounded-xl border border-white/[0.08] bg-[#0d0d0f] p-3.5 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-white truncate">
+                            {idx + 1}. {sc.title}
+                          </div>
+                          <div className="font-mono text-[10px] tabular-nums text-[#71717a]">
+                            {resolved.maxColors} цв. · {resolved.fps} FPS · ~{estFrames} кадр. ({effDur.toFixed(1)} с)
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {(
+                            [
+                              ['max', 'Максимум'],
+                              ['balanced', 'Баланс'],
+                              ['compact', 'Компактный'],
+                            ] as Array<[ShowcaseQualityPreset, string]>
+                          ).map(([id, label]) => (
+                            <button
+                              key={id}
+                              type="button"
+                              onClick={() => applyPreset(id)}
+                              className={`rounded-md px-2.5 py-1 text-[10px] font-medium cursor-pointer transition-colors ${
+                                q.preset === id
+                                  ? 'bg-white text-[#0d0d0f] font-semibold'
+                                  : 'bg-[#1f1f24] text-[#a1a1aa] hover:text-white'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 text-[10px]">
+                        <label className="space-y-1 text-[#71717a]">
+                          <span>Цвета</span>
+                          <select
+                            value={q.maxColors}
+                            onChange={(e) =>
+                              updateQuality({
+                                ...q,
+                                preset: 'custom',
+                                maxColors: Number(e.target.value) as 256 | 192 | 128 | 64,
+                              })
+                            }
+                            className="w-full rounded-lg border border-white/[0.1] bg-[#141416] px-2 py-1.5 font-mono text-[11px] text-white focus:border-white/30 focus:outline-none"
+                          >
+                            <option value={256}>256</option>
+                            <option value={192}>192</option>
+                            <option value={128}>128</option>
+                            <option value={64}>64</option>
+                          </select>
+                        </label>
+                        <label className="space-y-1 text-[#71717a]">
+                          <span>FPS</span>
+                          <select
+                            value={q.fps}
+                            onChange={(e) =>
+                              updateQuality({
+                                ...q,
+                                preset: 'custom',
+                                fps: Number(e.target.value) as 25 | 20 | 15 | 12 | 10,
+                              })
+                            }
+                            className="w-full rounded-lg border border-white/[0.1] bg-[#141416] px-2 py-1.5 font-mono text-[11px] text-white focus:border-white/30 focus:outline-none"
+                          >
+                            <option value={25}>25</option>
+                            <option value={20}>20</option>
+                            <option value={15}>15</option>
+                            <option value={12}>12</option>
+                            <option value={10}>10</option>
+                          </select>
+                        </label>
+                        <label className="space-y-1 text-[#71717a]">
+                          <span>Дизеринг</span>
+                          <select
+                            value={q.dither}
+                            onChange={(e) =>
+                              updateQuality({
+                                ...q,
+                                preset: 'custom',
+                                dither: e.target.value as ShowcaseDitherMode,
+                              })
+                            }
+                            className="w-full rounded-lg border border-white/[0.1] bg-[#141416] px-2 py-1.5 text-[11px] text-white focus:border-white/30 focus:outline-none"
+                          >
+                            <option value="none">Нет</option>
+                            <option value="soft">Мягкий</option>
+                            <option value="full">Полный</option>
+                          </select>
+                        </label>
+                      </div>
+
+                      {sc.mode !== 'workshop' && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
+                          <span className="text-[10px] text-[#71717a]">
+                            Если файл превысит 5 МБ без потери качества:
+                          </span>
+                          <div className="flex gap-1.5">
+                            {sc.mode !== 'triple' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  updateShowcaseById(sc.id, (prev) => ({
+                                    ...prev,
+                                    mode: 'triple',
+                                    title: getDefaultShowcaseTitle('triple'),
+                                  }))
+                                }
+                                className="rounded-md bg-[#1f1f24] px-2 py-1 text-[10px] text-[#e4e4e7] hover:bg-[#2a2a31] cursor-pointer"
+                              >
+                                → Тройная (3)
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateShowcaseById(sc.id, (prev) => ({
+                                  ...prev,
+                                  mode: 'workshop',
+                                  title: getDefaultShowcaseTitle('workshop'),
+                                }))
+                              }
+                              className="rounded-md bg-[#1f1f24] px-2 py-1 text-[10px] text-[#9bd6f8] hover:bg-[#2a2a31] cursor-pointer"
+                            >
+                              → Мастерская (5)
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setShowQualityModal(false)}
+                className="rounded-full bg-white px-5 py-2 text-xs font-semibold text-[#0d0d0f] hover:bg-neutral-200 cursor-pointer"
+              >
+                Готово
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <SteamProfileImportModal
         open={showProfileImportModal}

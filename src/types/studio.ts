@@ -86,6 +86,7 @@ export interface GlitchSettings {
   mode: GlitchModeId;
   target: GlitchTarget;
   strength: number; // 0 - 100
+  speed?: number; // 0.2 - 3.0 (default 1)
 }
 
 export interface CharacterAnimSettings {

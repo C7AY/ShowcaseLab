@@ -47,11 +47,19 @@ import {
   measureStyledText,
 } from '../../utils/studioEffects';
 import {
-  getGifFrameAtTime,
+  getCachedAnimatedGif,
+  getSyncedGifFrameAtTime,
   isLikelyGifUrl,
   loadAnimatedGif,
   type CachedAnimatedGif,
 } from '../../utils/animatedGifCache';
+
+interface GifSyncState {
+  pendingIds: Set<string>;
+  durationsMs: Map<string, number>;
+  epochMs: number | null;
+  maxCycleMs: number;
+}
 
 export type CanvasViewMode = 'full' | 'focus';
 
@@ -67,6 +75,48 @@ export interface InactiveZoneItem {
   scene: ZoneSceneState;
 }
 
+export interface CanvasFileDropTarget {
+  zoneId?: BuilderZoneId;
+  slotId?: string;
+  worldPos?: { x: number; y: number };
+}
+
+function isImageOrGifFile(file: File): boolean {
+  return (
+    file.type.startsWith('image/') ||
+    /\.(gif|png|jpe?g|webp|bmp|avif)$/i.test(file.name)
+  );
+}
+
+function isLikelyProjectOnlyDrag(dt: DataTransfer | null): boolean {
+  if (!dt || !dt.items || dt.items.length === 0) return false;
+  const fileItems = Array.from(dt.items).filter((item) => item.kind === 'file');
+  if (fileItems.length === 0) return false;
+  return fileItems.every((item) => {
+    const t = (item.type || '').toLowerCase();
+    return (
+      t === 'application/zip' ||
+      t === 'application/x-zip-compressed' ||
+      t === 'application/json'
+    );
+  });
+}
+
+function isPointInRect(
+  x: number,
+  y: number,
+  rect: { x: number; y: number; width: number; height: number }
+): boolean {
+  return x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
+}
+
+function normalizeRotation(deg: number): number {
+  let a = Math.round(deg) % 360;
+  if (a > 180) a -= 360;
+  if (a < -180) a += 360;
+  return a === 0 ? 0 : a;
+}
+
 interface BuilderCanvasProps {
   stageRef: RefObject<Konva.Stage | null>;
   background: BackgroundState;
@@ -78,6 +128,7 @@ interface BuilderCanvasProps {
   selectedLayerId: string | null;
   onSelectLayer: (id: string | null) => void;
   onUpdateLayer: (id: string, patch: Partial<CanvasLayer>) => void;
+  onDropImageLayer?: (id: string, x: number, y: number) => void;
   onBgNaturalSize: (width: number, height: number) => void;
   layerOrder: MainLayerGroupId[];
   groupFlags: LayerGroupFlagsMap;
@@ -93,6 +144,7 @@ interface BuilderCanvasProps {
   steamProfileName?: string;
   steamProfileLevel?: number | null;
   viewMode: CanvasViewMode;
+  focusRowIndex?: number | null;
   showcaseHeight: number;
   allowVerticalResize?: boolean;
   onChangeShowcaseHeight?: (height: number) => void;
@@ -104,6 +156,8 @@ interface BuilderCanvasProps {
   onSelectZone?: (zoneId: BuilderZoneId) => void;
   activeTab?: 'background' | 'character' | 'text' | 'frame' | 'effects';
   onChangeEffectSettings?: (patch: Partial<EffectSettings>) => void;
+  onDropImageFiles?: (files: File[], target?: CanvasFileDropTarget) => void;
+  onFileDragActiveChange?: (active: boolean) => void;
 }
 
 const SNAP_THRESHOLD = 8;
@@ -232,8 +286,11 @@ function CanvasImageNode({
   onChange,
   onDragSnap,
   onDragEndClearSnap,
+  onDropAt,
   registerNode,
   onImageLoaded,
+  gifSyncRef,
+  onGifResolved,
 }: {
   layer: ImageLayer;
   isSelected: boolean;
@@ -241,15 +298,20 @@ function CanvasImageNode({
   dimmedForGlitch: boolean;
   onSelect: () => void;
   onChange: (patch: Partial<ImageLayer>) => void;
-  onDragSnap: (node: Konva.Node) => void;
+  onDragSnap: (node: Konva.Node, layer?: ImageLayer) => void;
   onDragEndClearSnap: () => void;
+  onDropAt?: (x: number, y: number) => void;
   registerNode: (id: string, node: Konva.Node | null) => void;
   onImageLoaded: (id: string, img: HTMLImageElement | null) => void;
+  gifSyncRef: RefObject<GifSyncState>;
+  onGifResolved: (id: string, durationMs: number | null) => void;
 }) {
   const img = useLoadedImage(layer.src, true);
   const [gifData, setGifData] = useState<CachedAnimatedGif | null>(null);
   const gifFrameRef = useRef<HTMLCanvasElement | null>(null);
   const ref = useRef<Konva.Image | null>(null);
+  const fxNodeRef = useRef<Konva.Image | null>(null);
+  const liveTransformRafRef = useRef<number | null>(null);
   const fxCanvas = useMemo(() => document.createElement('canvas'), []);
 
   useEffect(() => {
@@ -264,20 +326,36 @@ function CanvasImageNode({
         mimeType: layer.mimeType,
         name: layer.name,
       }).then((decoded) => {
-        if (active) setGifData(decoded);
+        if (!active) return;
+        setGifData(decoded);
+        onGifResolved(layer.id, decoded ? decoded.totalDurationMs : null);
       });
     } else {
       setGifData(null);
+      onGifResolved(layer.id, null);
     }
     return () => {
       active = false;
     };
-  }, [layer.src, layer.isAnimatedGif, layer.localBlob, layer.mimeType, layer.name]);
+  }, [layer.id, layer.src, layer.isAnimatedGif, layer.localBlob, layer.mimeType, layer.name, onGifResolved]);
 
   useEffect(() => {
+    if (!layer.visible || !img) {
+      registerNode(layer.id, null);
+      return;
+    }
     registerNode(layer.id, ref.current);
     return () => registerNode(layer.id, null);
-  }, [layer.id, registerNode]);
+  }, [layer.id, layer.visible, img, registerNode]);
+
+  useEffect(() => {
+    return () => {
+      if (liveTransformRafRef.current !== null) {
+        cancelAnimationFrame(liveTransformRafRef.current);
+        liveTransformRafRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     onImageLoaded(layer.id, img);
@@ -344,20 +422,25 @@ function CanvasImageNode({
     }
 
     let raf = 0;
-    const startMs = performance.now();
+    const localStartMs = performance.now();
     let lastFrame: HTMLCanvasElement | null = null;
     const tick = (now: number) => {
       raf = requestAnimationFrame(tick);
-      const tSec = (now - startMs) / 1000;
       if (gifData) {
-        const frame = getGifFrameAtTime(gifData, tSec);
+        const sync = gifSyncRef.current;
+        const waiting = !sync || sync.epochMs === null;
+        const elapsedMs = waiting ? 0 : Math.max(0, now - sync.epochMs!);
+        const maxCycleMs = sync && sync.maxCycleMs > 0 ? sync.maxCycleMs : gifData.totalDurationMs;
+        const frame = waiting
+          ? gifData.frames[0]
+          : getSyncedGifFrameAtTime(gifData, elapsedMs, maxCycleMs);
         if (frame !== lastFrame || hasAnimatedContour) {
           lastFrame = frame;
           gifFrameRef.current = frame;
-          renderFrame(frame, tSec);
+          renderFrame(frame, elapsedMs / 1000);
         }
       } else {
-        renderFrame(img, tSec);
+        renderFrame(img, (now - localStartMs) / 1000);
       }
     };
     raf = requestAnimationFrame(tick);
@@ -365,6 +448,7 @@ function CanvasImageNode({
   }, [
     img,
     gifData,
+    gifSyncRef,
     fxCanvas,
     useFxBacking,
     hasEffectOrColor,
@@ -411,6 +495,7 @@ function CanvasImageNode({
       {/* Non-interactive visual aura/effects/animated GIF backing so Transformer hugs exact image edges */}
       {useFxBacking && (
         <KonvaImage
+          ref={fxNodeRef}
           image={fxCanvas}
           x={layer.x}
           y={layer.y}
@@ -451,15 +536,54 @@ function CanvasImageNode({
           e.cancelBubble = true;
           onSelect();
         }}
-        onDragMove={(e) => onDragSnap(e.target)}
+        onDragMove={(e) => {
+          onDragSnap(e.target, layer);
+          if (fxNodeRef.current) {
+            fxNodeRef.current.x(e.target.x());
+            fxNodeRef.current.y(e.target.y());
+            fxNodeRef.current.getLayer()?.batchDraw();
+          }
+        }}
         onDragEnd={(e) => {
           onDragEndClearSnap();
-          onChange({
-            x: Math.round(e.target.x()),
-            y: Math.round(e.target.y()),
-          });
+          const dropX = Math.round(e.target.x());
+          const dropY = Math.round(e.target.y());
+          if (onDropAt) {
+            onDropAt(dropX, dropY);
+          } else {
+            onChange({ x: dropX, y: dropY });
+          }
+        }}
+        onTransform={(e) => {
+          const node = e.target;
+          if (fxNodeRef.current) {
+            fxNodeRef.current.x(node.x());
+            fxNodeRef.current.y(node.y());
+            fxNodeRef.current.scaleX(node.scaleX());
+            fxNodeRef.current.scaleY(node.scaleY());
+            fxNodeRef.current.rotation(node.rotation());
+            fxNodeRef.current.getLayer()?.batchDraw();
+          }
+          if (liveTransformRafRef.current === null) {
+            liveTransformRafRef.current = requestAnimationFrame(() => {
+              liveTransformRafRef.current = null;
+              const nextScaleX = Math.max(0.05, Math.abs(node.scaleX()));
+              const nextScaleY = Math.max(0.05, Math.abs(node.scaleY()));
+              onChange({
+                x: Math.round(node.x()),
+                y: Math.round(node.y()),
+                scaleX: Number(nextScaleX.toFixed(4)),
+                scaleY: Number(nextScaleY.toFixed(4)),
+                rotation: normalizeRotation(node.rotation()),
+              });
+            });
+          }
         }}
         onTransformEnd={(e) => {
+          if (liveTransformRafRef.current !== null) {
+            cancelAnimationFrame(liveTransformRafRef.current);
+            liveTransformRafRef.current = null;
+          }
           const node = e.target;
           const nextScaleX = Math.max(0.05, Math.abs(node.scaleX()));
           const nextScaleY = Math.max(0.05, Math.abs(node.scaleY()));
@@ -468,7 +592,7 @@ function CanvasImageNode({
             y: Math.round(node.y()),
             scaleX: Number(nextScaleX.toFixed(4)),
             scaleY: Number(nextScaleY.toFixed(4)),
-            rotation: Math.round(node.rotation()),
+            rotation: normalizeRotation(node.rotation()),
           });
         }}
       />
@@ -503,7 +627,9 @@ function CanvasTextNode({
 }) {
   const ref = useRef<Konva.Image | null>(null);
   const canvas = useMemo(() => document.createElement('canvas'), []);
-  const pad = Math.max(24, Math.ceil(layer.fontSize * 0.65));
+  const padMult =
+    layer.animMode === 'flame' ? 0.9 : layer.animMode === 'gears' ? 0.78 : 0.65;
+  const pad = Math.max(24, Math.ceil(layer.fontSize * padMult));
 
   const dims = useMemo(() => {
     const ctx = canvas.getContext('2d');
@@ -618,7 +744,7 @@ function CanvasTextNode({
           y: Math.round(node.y()),
           scaleX: Number(Math.max(0.1, node.scaleX()).toFixed(4)),
           scaleY: Number(Math.max(0.1, node.scaleY()).toFixed(4)),
-          rotation: Math.round(node.rotation()),
+          rotation: normalizeRotation(node.rotation()),
         });
       }}
     />
@@ -914,6 +1040,7 @@ export function BuilderCanvas({
   selectedLayerId,
   onSelectLayer,
   onUpdateLayer,
+  onDropImageLayer,
   onBgNaturalSize,
   layerOrder,
   groupFlags,
@@ -929,6 +1056,7 @@ export function BuilderCanvas({
   steamProfileName,
   steamProfileLevel = null,
   viewMode,
+  focusRowIndex = null,
   showcaseHeight,
   allowVerticalResize = false,
   onChangeShowcaseHeight,
@@ -940,6 +1068,8 @@ export function BuilderCanvas({
   onSelectZone,
   activeTab,
   onChangeEffectSettings,
+  onDropImageFiles,
+  onFileDragActiveChange,
 }: BuilderCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [containerSize, setContainerSize] = useState({ width: 720, height: 540 });
@@ -955,6 +1085,85 @@ export function BuilderCanvas({
   const glitchAllLayerRef = useRef<Konva.Layer | null>(null);
 
   const [snapGuides, setSnapGuides] = useState<SnapGuideLine[]>([]);
+  const [hoveredSlotId, setHoveredSlotId] = useState<string | null>(null);
+  const [nodeRegistryVersion, setNodeRegistryVersion] = useState(0);
+  const fileDragDepthRef = useRef(0);
+  const [fileDropPreview, setFileDropPreview] = useState<{
+    label: string;
+    rect: { x: number; y: number; width: number; height: number };
+    zoneId?: BuilderZoneId;
+    slotId?: string;
+    worldPos?: { x: number; y: number };
+  } | null>(null);
+
+  // Barrier clock keeping every animated GIF on the active showcase locked in phase
+  const gifSyncRef = useRef<GifSyncState>({
+    pendingIds: new Set(),
+    durationsMs: new Map(),
+    epochMs: null,
+    maxCycleMs: 0,
+  });
+
+  const expectedGifKey = useMemo(
+    () =>
+      layers
+        .filter(
+          (l): l is ImageLayer =>
+            l.type === 'image' &&
+            l.visible &&
+            Boolean(l.isAnimatedGif || l.localBlob || isLikelyGifUrl(l.src, l.mimeType, l.name))
+        )
+        .map((l) => `${l.id}:${l.src}`)
+        .join('|'),
+    [layers]
+  );
+
+  useEffect(() => {
+    const sync = gifSyncRef.current;
+    const expectedIds = new Set(
+      layers
+        .filter(
+          (l): l is ImageLayer =>
+            l.type === 'image' &&
+            l.visible &&
+            Boolean(l.isAnimatedGif || l.localBlob || isLikelyGifUrl(l.src, l.mimeType, l.name))
+        )
+        .map((l) => l.id)
+    );
+    // Drop removed layers from the duration table
+    for (const id of Array.from(sync.durationsMs.keys())) {
+      if (!expectedIds.has(id)) sync.durationsMs.delete(id);
+    }
+    const nextPending = new Set<string>();
+    for (const id of expectedIds) {
+      if (!sync.durationsMs.has(id)) nextPending.add(id);
+    }
+    sync.pendingIds = nextPending;
+    if (nextPending.size === 0 && sync.durationsMs.size > 0) {
+      sync.maxCycleMs = Math.max(...sync.durationsMs.values());
+      sync.epochMs = performance.now();
+    } else if (nextPending.size > 0) {
+      // Wait on frame 0 until every neighbor GIF finishes decoding
+      sync.epochMs = null;
+    } else {
+      sync.maxCycleMs = 0;
+      sync.epochMs = null;
+    }
+  }, [expectedGifKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleGifResolved = useCallback((id: string, durationMs: number | null) => {
+    const sync = gifSyncRef.current;
+    sync.pendingIds.delete(id);
+    if (durationMs && durationMs > 0) {
+      sync.durationsMs.set(id, durationMs);
+    } else {
+      sync.durationsMs.delete(id);
+    }
+    if (sync.pendingIds.size === 0 && sync.durationsMs.size > 0) {
+      sync.maxCycleMs = Math.max(...sync.durationsMs.values());
+      sync.epochMs = performance.now();
+    }
+  }, []);
 
   const staticBgImage = useLoadedImage(
     !background.isVideo && background.url ? background.url : null,
@@ -1259,16 +1468,29 @@ export function BuilderCanvas({
           gCtx.save();
           gCtx.globalAlpha = layer.opacity;
           if (layer.type === 'image') {
-            const img = imageMapRef.current.get(layer.id);
             const im = layer as ImageLayer;
-            if (img) {
+            const cachedGif = getCachedAnimatedGif(im.src, im.localBlob);
+            let srcImg: CanvasImageSource | undefined;
+            if (cachedGif) {
+              const sync = gifSyncRef.current;
+              const waiting = !sync || sync.epochMs === null;
+              const elapsedMs = waiting ? 0 : Math.max(0, performance.now() - sync.epochMs!);
+              const maxCycleMs =
+                sync && sync.maxCycleMs > 0 ? sync.maxCycleMs : cachedGif.totalDurationMs;
+              srcImg = waiting
+                ? cachedGif.frames[0]
+                : getSyncedGifFrameAtTime(cachedGif, elapsedMs, maxCycleMs);
+            } else {
+              srcImg = imageMapRef.current.get(layer.id);
+            }
+            if (srcImg) {
               gCtx.translate(im.x, im.y);
               gCtx.rotate((im.rotation * Math.PI) / 180);
               gCtx.scale(
                 (im.flipX ? -1 : 1) * Math.abs(im.scaleX),
                 Math.abs(im.scaleY)
               );
-              drawCharacterImageOnCanvas(gCtx, img, im, im.width, im.height, timeSec);
+              drawCharacterImageOnCanvas(gCtx, srcImg, im, im.width, im.height, timeSec);
             }
           } else {
             const tx = layer as TextLayer;
@@ -1281,6 +1503,8 @@ export function BuilderCanvas({
         }
         gCtx.restore();
       };
+
+      const glitchTime = timeSec * Math.max(0.2, Math.min(3, s.glitchSettings.speed ?? 1));
 
       if (s.glitchSettings.target === 'background') {
         if (s.groupFlags.background.visible) {
@@ -1295,7 +1519,7 @@ export function BuilderCanvas({
           glitchBufH,
           s.glitchSettings.mode,
           s.glitchSettings.strength,
-          timeSec
+          glitchTime
         );
         bgLayerRef.current?.batchDraw();
       } else if (s.glitchSettings.target === 'character') {
@@ -1309,7 +1533,7 @@ export function BuilderCanvas({
           glitchBufH,
           s.glitchSettings.mode,
           s.glitchSettings.strength,
-          timeSec
+          glitchTime
         );
         charLayerRef.current?.batchDraw();
       } else if (s.glitchSettings.target === 'text') {
@@ -1323,7 +1547,7 @@ export function BuilderCanvas({
           glitchBufH,
           s.glitchSettings.mode,
           s.glitchSettings.strength,
-          timeSec
+          glitchTime
         );
         charLayerRef.current?.batchDraw();
       } else {
@@ -1354,7 +1578,7 @@ export function BuilderCanvas({
           glitchBufH,
           s.glitchSettings.mode,
           s.glitchSettings.strength,
-          timeSec
+          glitchTime
         );
         glitchAllLayerRef.current?.batchDraw();
       }
@@ -1421,6 +1645,7 @@ export function BuilderCanvas({
     glitchSettings.mode,
     glitchSettings.target,
     glitchSettings.strength,
+    glitchSettings.speed,
     isGlitchActive,
     groupFlags,
     layerOrder,
@@ -1434,11 +1659,14 @@ export function BuilderCanvas({
   ]);
 
   const registerNode = useCallback((id: string, node: Konva.Node | null) => {
+    const prev = nodeMapRef.current.get(id) ?? null;
+    if (prev === node) return;
     if (node) {
       nodeMapRef.current.set(id, node);
     } else {
       nodeMapRef.current.delete(id);
     }
+    setNodeRegistryVersion((v) => v + 1);
   }, []);
 
   const registerImage = useCallback((id: string, img: HTMLImageElement | null) => {
@@ -1461,11 +1689,18 @@ export function BuilderCanvas({
     const node = nodeMapRef.current.get(selectedLayerId);
     if (selectedLayer && selectedLayer.visible && !selectedLayer.locked && node) {
       tr.nodes([node]);
+      tr.forceUpdate();
     } else {
       tr.nodes([]);
     }
     tr.getLayer()?.batchDraw();
-  }, [selectedLayerId, layers, groupFlags.character.locked, groupFlags.character.visible]);
+  }, [
+    selectedLayerId,
+    layers,
+    nodeRegistryVersion,
+    groupFlags.character.locked,
+    groupFlags.character.visible,
+  ]);
 
   const snapTargets = useMemo(() => {
     const vSet = new Set<number>([
@@ -1559,15 +1794,63 @@ export function BuilderCanvas({
     [snapTargets]
   );
 
-  const clearSnapGuides = useCallback(() => setSnapGuides([]), []);
+  const handleImageDragSnap = useCallback(
+    (node: Konva.Node, layer?: ImageLayer) => {
+      handleDragSnap(node);
+      if (layer && slots.length > 1) {
+        const maxSlotW = Math.max(...slots.map((s) => s.width));
+        const renderedW = layer.width * Math.abs(layer.scaleX);
+        if (renderedW <= maxSlotW * 1.25) {
+          const cx = node.x();
+          const cy = node.y();
+          const hit = slots.find(
+            (s) => cx >= s.x && cx <= s.x + s.width && cy >= s.y && cy <= s.y + s.height
+          );
+          setHoveredSlotId(hit?.id ?? null);
+          return;
+        }
+      }
+      setHoveredSlotId(null);
+    },
+    [handleDragSnap, slots]
+  );
 
-  const focusPaddingX = 56;
-  const focusPaddingY = 28;
+  const clearSnapGuides = useCallback(() => {
+    setSnapGuides([]);
+    setHoveredSlotId(null);
+  }, []);
+
+  const focusRowBands = useMemo(() => {
+    const map = new Map<number, { minY: number; maxY: number }>();
+    for (const s of slots) {
+      const key = Math.round(s.y);
+      const existing = map.get(key);
+      if (existing) {
+        existing.maxY = Math.max(existing.maxY, s.y + s.height);
+      } else {
+        map.set(key, { minY: s.y, maxY: s.y + s.height });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.minY - b.minY);
+  }, [slots]);
+
+  const activeRowBand =
+    focusRowIndex !== null &&
+    focusRowIndex >= 0 &&
+    focusRowIndex < focusRowBands.length &&
+    focusRowBands.length > 1
+      ? focusRowBands[focusRowIndex]
+      : null;
+
+  const focusPaddingX = 36;
+  const focusPaddingY = activeRowBand ? 28 : 20;
+  const focusYMin = activeRowBand ? activeRowBand.minY : bounds.y;
+  const focusYMax = activeRowBand ? activeRowBand.maxY : bounds.y + bounds.height;
   const focusBox = {
     x: Math.max(0, bounds.x - focusPaddingX),
-    y: Math.max(0, bounds.y - focusPaddingY),
+    y: Math.max(0, focusYMin - focusPaddingY),
     width: Math.min(worldWidth, bounds.width + focusPaddingX * 2),
-    height: Math.min(worldHeight, bounds.height + focusPaddingY * 2),
+    height: Math.min(worldHeight, focusYMax - focusYMin + focusPaddingY * 2),
   };
 
   const viewBox =
@@ -1575,7 +1858,7 @@ export function BuilderCanvas({
       ? { x: 0, y: 0, width: worldWidth, height: worldHeight }
       : focusBox;
 
-  const maxViewportH = Math.max(500, Math.min(720, containerSize.height));
+  const maxViewportH = Math.max(540, Math.min(760, containerSize.height));
   const scale = Math.min(
     containerSize.width / viewBox.width,
     maxViewportH / viewBox.height
@@ -1587,7 +1870,7 @@ export function BuilderCanvas({
   const stageOffsetY = -viewBox.y * scale;
 
   const selectedLayer = layers.find((l) => l.id === selectedLayerId);
-  const keepRatioForSelected = selectedLayer?.type === 'image';
+  const isImageSelected = selectedLayer?.type === 'image';
 
   const bgDrawW = worldWidth * bgTransform.zoom;
   const bgDrawH = bgDisplayHeight * bgTransform.zoom;
@@ -1692,6 +1975,10 @@ export function BuilderCanvas({
             y={bounds.y + bounds.height / 2}
             offsetX={bounds.x + bounds.width / 2}
             offsetY={bounds.y + bounds.height / 2}
+            clipX={bounds.x}
+            clipY={bounds.y}
+            clipWidth={bounds.width}
+            clipHeight={bounds.height}
           >
             {layers.map((layer) =>
               layer.type === 'image' ? (
@@ -1703,10 +1990,17 @@ export function BuilderCanvas({
                   dimmedForGlitch={dimImgForGlitch}
                   onSelect={() => onSelectLayer(layer.id)}
                   onChange={(patch) => onUpdateLayer(layer.id, patch)}
-                  onDragSnap={handleDragSnap}
+                  onDragSnap={handleImageDragSnap}
                   onDragEndClearSnap={clearSnapGuides}
+                  onDropAt={
+                    onDropImageLayer
+                      ? (x, y) => onDropImageLayer(layer.id, x, y)
+                      : undefined
+                  }
                   registerNode={registerNode}
                   onImageLoaded={registerImage}
+                  gifSyncRef={gifSyncRef}
+                  onGifResolved={handleGifResolved}
                 />
               ) : (
                 <CanvasTextNode
@@ -1811,11 +2105,149 @@ export function BuilderCanvas({
     );
   };
 
+  const resolveFileDropTarget = useCallback(
+    (clientX: number, clientY: number) => {
+      const stageEl = stageRef.current?.container();
+      let worldPos: { x: number; y: number } | undefined;
+      if (stageEl && scale > 0) {
+        const rect = stageEl.getBoundingClientRect();
+        worldPos = {
+          x: (clientX - rect.left - stageOffsetX) / scale,
+          y: (clientY - rect.top - stageOffsetY) / scale,
+        };
+      }
+
+      if (worldPos) {
+        const activeSlot = slots.find((s) => isPointInRect(worldPos!.x, worldPos!.y, s));
+        if (activeSlot) {
+          return {
+            label: slots.length > 1 ? `${primaryTitle} · ${activeSlot.label}` : primaryTitle,
+            rect: activeSlot,
+            zoneId: activeZoneId,
+            slotId: activeSlot.id,
+            worldPos,
+          };
+        }
+
+        for (const zone of inactiveZones) {
+          const zSlot = zone.slots.find((s) => isPointInRect(worldPos!.x, worldPos!.y, s));
+          if (zSlot) {
+            return {
+              label: zone.slots.length > 1 ? `${zone.label} · ${zSlot.label}` : zone.label,
+              rect: zSlot,
+              zoneId: zone.id,
+              slotId: zSlot.id,
+              worldPos,
+            };
+          }
+        }
+
+        if (isPointInRect(worldPos.x, worldPos.y, bounds)) {
+          return {
+            label: primaryTitle,
+            rect: bounds,
+            zoneId: activeZoneId,
+            worldPos,
+          };
+        }
+
+        for (const zone of inactiveZones) {
+          if (zone.slots.length === 0) continue;
+          const zBounds = getShowcaseBounds(zone.slots);
+          if (isPointInRect(worldPos.x, worldPos.y, zBounds)) {
+            return {
+              label: zone.label,
+              rect: zBounds,
+              zoneId: zone.id,
+              worldPos,
+            };
+          }
+        }
+      }
+
+      return {
+        label: primaryTitle,
+        rect: bounds,
+        zoneId: activeZoneId,
+        worldPos,
+      };
+    },
+    [stageRef, scale, stageOffsetX, stageOffsetY, slots, primaryTitle, activeZoneId, inactiveZones, bounds]
+  );
+
+  const handleCanvasDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!onDropImageFiles) return;
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    if (isLikelyProjectOnlyDrag(e.dataTransfer)) return;
+    e.preventDefault();
+    fileDragDepthRef.current += 1;
+    setFileDropPreview(resolveFileDropTarget(e.clientX, e.clientY));
+    onFileDragActiveChange?.(true);
+  };
+
+  const handleCanvasDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!onDropImageFiles) return;
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    if (isLikelyProjectOnlyDrag(e.dataTransfer)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+    const next = resolveFileDropTarget(e.clientX, e.clientY);
+    setFileDropPreview((prev) =>
+      prev &&
+      prev.zoneId === next.zoneId &&
+      prev.slotId === next.slotId &&
+      prev.label === next.label &&
+      Math.abs(prev.rect.x - next.rect.x) < 1 &&
+      Math.abs(prev.rect.y - next.rect.y) < 1
+        ? prev
+        : next
+    );
+  };
+
+  const handleCanvasDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!onDropImageFiles) return;
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    fileDragDepthRef.current = Math.max(0, fileDragDepthRef.current - 1);
+    if (fileDragDepthRef.current === 0) {
+      setFileDropPreview(null);
+      onFileDragActiveChange?.(false);
+    }
+  };
+
+  const handleCanvasDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!onDropImageFiles) return;
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    fileDragDepthRef.current = 0;
+    setFileDropPreview(null);
+    onFileDragActiveChange?.(false);
+    const files = Array.from(e.dataTransfer.files || []);
+    const imageFiles = files.filter(isImageOrGifFile);
+    if (imageFiles.length === 0) {
+      // Allow non-image files (e.g. .zip / .json project) to bubble to BuilderPage
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    const target = resolveFileDropTarget(e.clientX, e.clientY);
+    onDropImageFiles(imageFiles, {
+      zoneId: target.zoneId,
+      slotId: target.slotId,
+      worldPos: target.worldPos,
+    });
+  };
+
   return (
     <div className="flex w-full flex-col overflow-hidden rounded-xl border border-white/[0.06] bg-[#0d0d0f]">
       <div
         ref={containerRef}
-        className="relative flex w-full min-h-[460px] lg:min-h-[540px] flex-1 items-center justify-center overflow-hidden p-3"
+        onDragEnter={handleCanvasDragEnter}
+        onDragOver={handleCanvasDragOver}
+        onDragLeave={handleCanvasDragLeave}
+        onDrop={handleCanvasDrop}
+        className={`relative flex w-full min-h-[460px] lg:min-h-[540px] flex-1 items-center justify-center overflow-hidden p-3 transition-shadow ${
+          fileDropPreview ? 'ring-2 ring-inset ring-[#66c0f4]/80' : ''
+        }`}
       >
         <div className="overflow-hidden rounded-lg bg-[#0d0d0f] shadow-2xl">
           <Stage
@@ -1877,19 +2309,31 @@ export function BuilderCanvas({
                 listening={false}
               />
 
-              {slots.map((slot) => (
-                <Rect
-                  key={`guide-${slot.id}`}
-                  x={slot.x}
-                  y={slot.y}
-                  width={slot.width}
-                  height={slot.height}
-                  stroke="rgba(102, 192, 244, 0.65)"
-                  strokeWidth={Math.max(1.2, 1.5 / Math.max(0.25, scale))}
-                  dash={[6 / Math.max(0.25, scale), 5 / Math.max(0.25, scale)]}
-                  listening={false}
-                />
-              ))}
+              {slots.map((slot) => {
+                const isDropTarget = hoveredSlotId === slot.id;
+                return (
+                  <Rect
+                    key={`guide-${slot.id}`}
+                    x={slot.x}
+                    y={slot.y}
+                    width={slot.width}
+                    height={slot.height}
+                    fill={isDropTarget ? 'rgba(102, 192, 244, 0.2)' : undefined}
+                    stroke={isDropTarget ? '#66c0f4' : 'rgba(102, 192, 244, 0.65)'}
+                    strokeWidth={
+                      isDropTarget
+                        ? Math.max(2.5, 3 / Math.max(0.25, scale))
+                        : Math.max(1.2, 1.5 / Math.max(0.25, scale))
+                    }
+                    dash={
+                      isDropTarget
+                        ? undefined
+                        : [6 / Math.max(0.25, scale), 5 / Math.max(0.25, scale)]
+                    }
+                    listening={false}
+                  />
+                );
+              })}
 
               {slots.map((slot) => {
                 const fontSize = Math.max(10, Math.min(18, 11 / Math.max(0.35, scale)));
@@ -1959,20 +2403,44 @@ export function BuilderCanvas({
             listening={false}
             visible={showSteamProfileOverlay}
           >
-            {/* Centered 976px profile header + body backdrop matching real Steam */}
-            <Rect
-              x={STEAM_GRID.SHOWCASE_X - 20}
-              y={0}
-              width={976}
-              height={224}
-              fill="rgba(16, 20, 26, 0.72)"
+            {/* Centered 976px profile header + body backdrop matching real Steam,
+                with exact evenodd cutouts so active/inactive showcase slots are NEVER dimmed */}
+            <Shape
+              sceneFunc={(ctx, shape) => {
+                ctx.beginPath();
+                ctx.rect(STEAM_GRID.SHOWCASE_X - 20, 0, 976, 224);
+                for (const s of allVisibleSlots) {
+                  if (s.y < 224) {
+                    ctx.rect(s.x, s.y, s.width, Math.min(s.height, 224 - s.y));
+                  }
+                }
+                ctx.fillStyle = 'rgba(16, 20, 26, 0.72)';
+                ctx.fill('evenodd');
+                ctx.fillStrokeShape(shape);
+              }}
+              listening={false}
             />
-            <Rect
-              x={STEAM_GRID.SHOWCASE_X - 20}
-              y={224}
-              width={976}
-              height={Math.max(560, worldHeight - 224)}
-              fill="rgba(10, 12, 16, 0.42)"
+            <Shape
+              sceneFunc={(ctx, shape) => {
+                ctx.beginPath();
+                ctx.rect(
+                  STEAM_GRID.SHOWCASE_X - 20,
+                  224,
+                  976,
+                  Math.max(560, worldHeight - 224)
+                );
+                for (const s of allVisibleSlots) {
+                  const top = Math.max(224, s.y);
+                  const bottom = s.y + s.height;
+                  if (bottom > top) {
+                    ctx.rect(s.x, top, s.width, bottom - top);
+                  }
+                }
+                ctx.fillStyle = 'rgba(10, 12, 16, 0.42)';
+                ctx.fill('evenodd');
+                ctx.fillStrokeShape(shape);
+              }}
+              listening={false}
             />
             {/* Showcase title bar above cutouts (cleanly separated from slot labels) */}
             <Rect
@@ -2085,11 +2553,20 @@ export function BuilderCanvas({
             <Transformer
               ref={transformerRef}
               rotateEnabled
-              keepRatio={keepRatioForSelected}
+              keepRatio={false}
               padding={2}
               enabledAnchors={
-                keepRatioForSelected
-                  ? ['top-left', 'top-right', 'bottom-left', 'bottom-right']
+                isImageSelected
+                  ? [
+                      'top-left',
+                      'top-center',
+                      'top-right',
+                      'middle-left',
+                      'middle-right',
+                      'bottom-left',
+                      'bottom-center',
+                      'bottom-right',
+                    ]
                   : [
                       'top-left',
                       'top-right',
@@ -2112,8 +2589,37 @@ export function BuilderCanvas({
               }}
             />
           </Layer>
+
+          {fileDropPreview && (
+            <Layer name="file-drop-highlight" listening={false}>
+              <Rect
+                x={fileDropPreview.rect.x}
+                y={fileDropPreview.rect.y}
+                width={fileDropPreview.rect.width}
+                height={fileDropPreview.rect.height}
+                fill="rgba(102, 192, 244, 0.18)"
+                stroke="#66c0f4"
+                strokeWidth={Math.max(2, 3 / Math.max(0.25, scale))}
+                dash={[
+                  10 / Math.max(0.25, scale),
+                  6 / Math.max(0.25, scale),
+                ]}
+              />
+            </Layer>
+          )}
         </Stage>
         </div>
+
+        {fileDropPreview && (
+          <div className="pointer-events-none absolute top-4 left-1/2 z-20 -translate-x-1/2 rounded-xl border border-[#66c0f4]/60 bg-[#0d1117]/92 px-4 py-2 text-center shadow-2xl backdrop-blur-sm">
+            <p className="text-xs font-semibold text-white">
+              Отпустите GIF или изображение
+            </p>
+            <p className="text-[11px] text-[#66c0f4]">
+              → {fileDropPreview.label}
+            </p>
+          </div>
+        )}
       </div>
 
       {allowVerticalResize && onChangeShowcaseHeight && (

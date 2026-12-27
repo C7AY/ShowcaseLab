@@ -1,11 +1,14 @@
 import { saveAs } from 'file-saver';
-import { applyPalette, GIFEncoder, quantize } from 'gifenc';
+import { GIFEncoder } from 'gifenc';
+import { quantizeAndMapHighQualityGifFrame } from './highQualityGif';
 import JSZip from 'jszip';
 import type {
   BackgroundState,
   BuilderZoneId,
   CanvasLayer,
+  GifLoopSettings,
   ImageLayer,
+  ShowcaseExportQuality,
   ShowcaseMode,
   SlotRect,
   SteamProfileMeta,
@@ -49,6 +52,7 @@ export interface StudioExportExtraZone {
   label: string;
   slots: SlotRect[];
   scene: ZoneSceneState;
+  exportQuality?: ShowcaseExportQuality;
 }
 
 export interface StudioExportOptions {
@@ -65,6 +69,8 @@ export interface StudioExportOptions {
   frameSettings: FrameSettings;
   effectSettings: EffectSettings;
   glitchSettings: GlitchSettings;
+  exportQuality?: ShowcaseExportQuality;
+  gifLoopSettings?: GifLoopSettings;
   extraZones?: StudioExportExtraZone[];
   steamAvatar?: SteamAvatarChoice | null;
   steamAvatarFrame?: SteamAvatarFrameChoice | null;
@@ -79,6 +85,15 @@ export interface StudioExportOptions {
     slots: SlotRect[];
   }>;
   onProgress?: (percent: number, label: string) => void;
+  /** When true, skips calling saveAs() and only returns the generated zipBlob. */
+  skipDownload?: boolean;
+}
+
+export interface StudioExportFileSummary {
+  name: string;
+  sizeBytes: number;
+  overLimit: boolean;
+  zoneId?: string;
 }
 
 export interface ExportedReadmeFileEntry {
@@ -90,6 +105,339 @@ export interface ExportedReadmeFileEntry {
   zoneId: string;
 }
 
+export interface SceneAnimationAnalysis {
+  isAnimated: boolean;
+  format: 'png' | 'gif';
+  reason: string;
+  reasons: string[];
+  coveredByStaticImage: boolean;
+  hasPartialStaticCoverage: boolean;
+  hasTransparentCoverImage: boolean;
+  uncoveredSlotLabels: string[];
+}
+
+const imageOpacityCache = new Map<string, boolean>();
+
+function isLikelyOpaqueMimeOrUrl(im: ImageLayer): boolean {
+  const mime = (im.mimeType || im.localBlob?.type || '').toLowerCase();
+  if (mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/bmp') {
+    return true;
+  }
+  if (/\.jpe?g(\?|$)/i.test(im.name || '') || /\.jpe?g(\?|$)/i.test(im.src || '')) {
+    return true;
+  }
+  return false;
+}
+
+function getOpacityCacheKey(im: ImageLayer): string {
+  const cx = (im.cropX ?? 0).toFixed(3);
+  const cy = (im.cropY ?? 0).toFixed(3);
+  const cw = (im.cropW ?? 1).toFixed(3);
+  const ch = (im.cropH ?? 1).toFixed(3);
+  return `${im.src}|${cx}|${cy}|${cw}|${ch}`;
+}
+
+export function checkImageOpacitySync(
+  im: ImageLayer,
+  loadedImg?: HTMLImageElement | null,
+  externalCache?: Map<string, boolean>
+): boolean | null {
+  if (isLikelyOpaqueMimeOrUrl(im)) return true;
+  const key = getOpacityCacheKey(im);
+  if (externalCache?.has(key)) return externalCache.get(key)!;
+  if (imageOpacityCache.has(key)) return imageOpacityCache.get(key)!;
+
+  if (!loadedImg || loadedImg.naturalWidth <= 0 || loadedImg.naturalHeight <= 0) {
+    return null;
+  }
+
+  try {
+    const sampleSize = 24;
+    const c = document.createElement('canvas');
+    c.width = sampleSize;
+    c.height = sampleSize;
+    const cx = c.getContext('2d', { willReadFrequently: true });
+    if (!cx) return null;
+    const sx = Math.max(0, Math.min(0.95, im.cropX ?? 0)) * loadedImg.naturalWidth;
+    const sy = Math.max(0, Math.min(0.95, im.cropY ?? 0)) * loadedImg.naturalHeight;
+    const sw = Math.max(1, Math.max(0.05, im.cropW ?? 1) * loadedImg.naturalWidth);
+    const sh = Math.max(1, Math.max(0.05, im.cropH ?? 1) * loadedImg.naturalHeight);
+    cx.drawImage(loadedImg, sx, sy, sw, sh, 0, 0, sampleSize, sampleSize);
+    const data = cx.getImageData(0, 0, sampleSize, sampleSize).data;
+    let opaque = true;
+    for (let i = 3; i < data.length; i += 4) {
+      if (data[i] < 250) {
+        opaque = false;
+        break;
+      }
+    }
+    imageOpacityCache.set(key, opaque);
+    externalCache?.set(key, opaque);
+    return opaque;
+  } catch {
+    // CORS-tainted remote image: be conservative so cutouts don't lose animation
+    imageOpacityCache.set(key, false);
+    externalCache?.set(key, false);
+    return false;
+  }
+}
+
+export function probeImageLayerOpacity(im: ImageLayer): Promise<{ key: string; opaque: boolean }> {
+  const key = getOpacityCacheKey(im);
+  if (isLikelyOpaqueMimeOrUrl(im)) {
+    imageOpacityCache.set(key, true);
+    return Promise.resolve({ key, opaque: true });
+  }
+  if (imageOpacityCache.has(key)) {
+    return Promise.resolve({ key, opaque: imageOpacityCache.get(key)! });
+  }
+  return loadImg(im.src).then((img) => {
+    const result = checkImageOpacitySync(im, img);
+    return { key, opaque: Boolean(result) };
+  });
+}
+
+export function getImageOpacityCacheKey(im: ImageLayer): string {
+  return getOpacityCacheKey(im);
+}
+
+interface WorldRect {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+function getAxisAlignedImageRect(im: ImageLayer): WorldRect | null {
+  const norm = ((im.rotation % 360) + 360) % 360;
+  const isStraight =
+    norm < 0.5 ||
+    norm > 359.5 ||
+    Math.abs(norm - 180) < 0.5;
+  const isQuarter = Math.abs(norm - 90) < 0.5 || Math.abs(norm - 270) < 0.5;
+  if (!isStraight && !isQuarter) return null;
+
+  const rw = Math.abs(im.width * (im.scaleX || 1));
+  const rh = Math.abs(im.height * (im.scaleY || 1));
+  const w = isQuarter ? rh : rw;
+  const h = isQuarter ? rw : rh;
+  if (w < 1 || h < 1) return null;
+
+  return {
+    x1: im.x - w / 2,
+    y1: im.y - h / 2,
+    x2: im.x + w / 2,
+    y2: im.y + h / 2,
+  };
+}
+
+function rectsOverlap(a: WorldRect, b: WorldRect): boolean {
+  return a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1;
+}
+
+function isSlotFullyCoveredByRects(slot: SlotRect, rects: WorldRect[]): boolean {
+  if (rects.length === 0) return false;
+  const tol = 2;
+  const sx1 = slot.x + tol;
+  const sy1 = slot.y + tol;
+  const sx2 = slot.x + slot.width - tol;
+  const sy2 = slot.y + slot.height - tol;
+  if (sx2 <= sx1 || sy2 <= sy1) return true;
+
+  // Fast path: single rect covers the whole slot
+  for (const r of rects) {
+    if (r.x1 <= slot.x + tol && r.y1 <= slot.y + tol && r.x2 >= slot.x + slot.width - tol && r.y2 >= slot.y + slot.height - tol) {
+      return true;
+    }
+  }
+
+  // Grid check handles multiple adjacent/overlapping static images covering a slot
+  const steps = 8;
+  for (let gy = 0; gy <= steps; gy++) {
+    const py = sy1 + ((sy2 - sy1) * gy) / steps;
+    for (let gx = 0; gx <= steps; gx++) {
+      const px = sx1 + ((sx2 - sx1) * gx) / steps;
+      const hit = rects.some(
+        (r) => px >= r.x1 - tol && px <= r.x2 + tol && py >= r.y1 - tol && py <= r.y2 + tol
+      );
+      if (!hit) return false;
+    }
+  }
+  return true;
+}
+
+export function analyzeSceneAnimation(opts: {
+  background: BackgroundState;
+  frameSettings: FrameSettings;
+  effectSettings: EffectSettings;
+  characterAnim: CharacterAnimSettings;
+  glitchSettings: GlitchSettings;
+  layers: CanvasLayer[];
+  groupFlags: LayerGroupFlagsMap;
+  layerOrder?: MainLayerGroupId[];
+  slots?: SlotRect[];
+  loadedLayerImgs?: Map<string, HTMLImageElement>;
+  loadedLayerGifs?: Map<string, CachedAnimatedGif>;
+  opacityCache?: Map<string, boolean>;
+}): SceneAnimationAnalysis {
+  const reasons: string[] = [];
+
+  if (
+    opts.groupFlags.frame.visible &&
+    opts.frameSettings.assetUrl &&
+    opts.frameSettings.type === 'animated'
+  ) {
+    reasons.push('Анимированная рамка');
+  }
+  if (opts.groupFlags.effects.visible && opts.effectSettings.assetUrl && opts.effectSettings.isVideo) {
+    reasons.push('Видео-эффект');
+  }
+  if (
+    opts.groupFlags.character.visible &&
+    opts.characterAnim.mode !== 'none' &&
+    opts.layers.some((l) => l.visible)
+  ) {
+    reasons.push('Анимация слоя/персонажа');
+  }
+  if (opts.groupFlags.character.visible) {
+    const animText = opts.layers.find(
+      (l) =>
+        l.visible &&
+        l.type === 'text' &&
+        (l as TextLayer).animMode &&
+        (l as TextLayer).animMode !== 'none'
+    ) as TextLayer | undefined;
+    if (animText) {
+      const snippet = animText.text.trim().slice(0, 18);
+      reasons.push(snippet ? `Анимация текста «${snippet}»` : 'Анимация текста');
+    }
+
+    for (const l of opts.layers) {
+      if (!l.visible || l.type !== 'image') continue;
+      const im = l as ImageLayer;
+      const hasAnimatedContour =
+        Boolean(im.contourEffect) &&
+        im.contourEffect!.mode !== 'none' &&
+        im.contourEffect!.mode !== 'outline' &&
+        im.contourEffect!.intensity > 0;
+      const hasDecodedGif = Boolean(opts.loadedLayerGifs?.has(im.id) || getCachedAnimatedGif(im.src));
+      if (im.isAnimatedGif || hasDecodedGif) {
+        reasons.push(`GIF-слой «${im.name}»`);
+        break;
+      }
+      if (hasAnimatedContour) {
+        reasons.push(`Анимация контура «${im.name}»`);
+        break;
+      }
+    }
+  }
+  if (opts.glitchSettings.mode !== 'off' && opts.glitchSettings.strength > 0) {
+    reasons.push('Эффект глитча');
+  }
+
+  let coveredByStaticImage = false;
+  let hasPartialStaticCoverage = false;
+  let hasTransparentCoverImage = false;
+  const uncoveredSlotLabels: string[] = [];
+
+  const bgVideoActive = Boolean(
+    opts.groupFlags.background.visible && opts.background.isVideo && opts.background.url
+  );
+  const bgIdx = opts.layerOrder ? opts.layerOrder.indexOf('background') : 0;
+  const charIdx = opts.layerOrder ? opts.layerOrder.indexOf('character') : 1;
+  const charAboveBg = opts.groupFlags.character.visible && charIdx > bgIdx;
+
+  const visibleStaticImgs = charAboveBg
+    ? opts.layers.filter((l): l is ImageLayer => {
+        if (!l.visible || l.type !== 'image') return false;
+        const im = l as ImageLayer;
+        const hasDecodedGif = Boolean(opts.loadedLayerGifs?.has(im.id) || getCachedAnimatedGif(im.src));
+        const hasAnimatedContour =
+          Boolean(im.contourEffect) &&
+          im.contourEffect!.mode !== 'none' &&
+          im.contourEffect!.mode !== 'outline' &&
+          im.contourEffect!.intensity > 0;
+        return !im.isAnimatedGif && !hasDecodedGif && !hasAnimatedContour && im.opacity >= 0.99;
+      })
+    : [];
+
+  if (bgVideoActive) {
+    if (opts.slots && opts.slots.length > 0 && visibleStaticImgs.length > 0) {
+      const opaqueRects: WorldRect[] = [];
+      const anyRects: WorldRect[] = [];
+      let sawTransparentOverSlot = false;
+
+      for (const im of visibleStaticImgs) {
+        const rect = getAxisAlignedImageRect(im);
+        if (!rect) continue;
+        anyRects.push(rect);
+        const overlapsAnySlot = opts.slots.some((s) =>
+          rectsOverlap(rect, { x1: s.x, y1: s.y, x2: s.x + s.width, y2: s.y + s.height })
+        );
+        if (!overlapsAnySlot) continue;
+
+        const loaded = opts.loadedLayerImgs?.get(im.id) ?? null;
+        const opaque = checkImageOpacitySync(im, loaded, opts.opacityCache);
+        if (opaque === true) {
+          opaqueRects.push(rect);
+        } else {
+          sawTransparentOverSlot = true;
+        }
+      }
+
+      for (const s of opts.slots) {
+        if (!isSlotFullyCoveredByRects(s, opaqueRects)) {
+          uncoveredSlotLabels.push(s.label);
+        }
+      }
+
+      if (uncoveredSlotLabels.length === 0) {
+        coveredByStaticImage = true;
+      } else {
+        const geometricallyCovered = opts.slots.every((s) => isSlotFullyCoveredByRects(s, anyRects));
+        if (sawTransparentOverSlot && geometricallyCovered) {
+          hasTransparentCoverImage = true;
+          reasons.push('Анимированный фон виден через прозрачность на картинке');
+        } else if (anyRects.length > 0) {
+          hasPartialStaticCoverage = true;
+          const shortList =
+            uncoveredSlotLabels.length <= 2
+              ? uncoveredSlotLabels.join(', ')
+              : `${uncoveredSlotLabels.length} слот(а)`;
+          reasons.push(`Анимированный фон виден: картинка не полностью закрывает витрину (${shortList})`);
+        } else {
+          reasons.push('Анимированный фон виден');
+        }
+      }
+    } else {
+      reasons.push('Анимированный фон');
+    }
+  }
+
+  const isAnimated = reasons.length > 0;
+  let reason = '';
+  if (!isAnimated) {
+    if (bgVideoActive && coveredByStaticImage) {
+      reason = 'Статичное изображение полностью закрывает витрину — сохранится как PNG';
+    } else {
+      reason = 'Статичный фон и слои — сохранится как лёгкий PNG';
+    }
+  } else {
+    reason = reasons.join(' · ');
+  }
+
+  return {
+    isAnimated,
+    format: isAnimated ? 'gif' : 'png',
+    reason,
+    reasons,
+    coveredByStaticImage,
+    hasPartialStaticCoverage,
+    hasTransparentCoverImage,
+    uncoveredSlotLabels,
+  };
+}
+
 export function isSceneAnimated(opts: {
   background: BackgroundState;
   frameSettings: FrameSettings;
@@ -98,62 +446,13 @@ export function isSceneAnimated(opts: {
   glitchSettings: GlitchSettings;
   layers: CanvasLayer[];
   groupFlags: LayerGroupFlagsMap;
+  layerOrder?: MainLayerGroupId[];
+  slots?: SlotRect[];
+  loadedLayerImgs?: Map<string, HTMLImageElement>;
+  loadedLayerGifs?: Map<string, CachedAnimatedGif>;
+  opacityCache?: Map<string, boolean>;
 }): boolean {
-  if (opts.groupFlags.background.visible && opts.background.isVideo && opts.background.url) {
-    return true;
-  }
-  if (
-    opts.groupFlags.frame.visible &&
-    opts.frameSettings.assetUrl &&
-    opts.frameSettings.type === 'animated'
-  ) {
-    return true;
-  }
-  if (opts.groupFlags.effects.visible && opts.effectSettings.assetUrl && opts.effectSettings.isVideo) {
-    return true;
-  }
-  if (
-    opts.groupFlags.character.visible &&
-    opts.characterAnim.mode !== 'none' &&
-    opts.layers.some((l) => l.visible)
-  ) {
-    return true;
-  }
-  if (
-    opts.groupFlags.character.visible &&
-    opts.layers.some(
-      (l) =>
-        l.visible &&
-        l.type === 'text' &&
-        (l as TextLayer).animMode &&
-        (l as TextLayer).animMode !== 'none'
-    )
-  ) {
-    return true;
-  }
-  if (
-    opts.groupFlags.character.visible &&
-    opts.layers.some((l) => {
-      if (!l.visible || l.type !== 'image') return false;
-      const im = l as ImageLayer;
-      const hasAnimatedContour =
-        Boolean(im.contourEffect) &&
-        im.contourEffect!.mode !== 'none' &&
-        im.contourEffect!.mode !== 'outline' &&
-        im.contourEffect!.intensity > 0;
-      return (
-        im.isAnimatedGif ||
-        Boolean(getCachedAnimatedGif(im.src)) ||
-        hasAnimatedContour
-      );
-    })
-  ) {
-    return true;
-  }
-  if (opts.glitchSettings.mode !== 'off' && opts.glitchSettings.strength > 0) {
-    return true;
-  }
-  return false;
+  return analyzeSceneAnimation(opts).isAnimated;
 }
 
 function loadImg(src: string): Promise<HTMLImageElement | null> {
@@ -298,17 +597,72 @@ interface GifFrameScheduleItem {
   delayMs: number;
 }
 
+export function resolveShowcaseQuality(q?: ShowcaseExportQuality): {
+  maxColors: number;
+  fps: number;
+  ditherSpread: number;
+} {
+  const preset = q?.preset ?? 'max';
+  if (preset === 'balanced') {
+    return { maxColors: 256, fps: 15, ditherSpread: 7 };
+  }
+  if (preset === 'compact') {
+    return { maxColors: 128, fps: 12, ditherSpread: 5 };
+  }
+  if (preset === 'custom' && q) {
+    const ditherSpread = q.dither === 'none' ? 0 : q.dither === 'soft' ? 6 : 10;
+    return {
+      maxColors: q.maxColors || 256,
+      fps: q.fps || 15,
+      ditherSpread,
+    };
+  }
+  // 'max' default: full 256-color 24-bit palette + smooth Bayer 8x8 dithering + crisp 20 FPS
+  return { maxColors: 256, fps: 20, ditherSpread: 9 };
+}
+
 /**
- * Computes faithful frame timestamps and delays from decoded GIF layers (or video duration)
- * instead of truncating every export to 2.5s / 12 FPS.
+ * Computes faithful frame timestamps and delays from animated background loop duration,
+ * decoded GIF layers, or manual cycle settings. When matchBackgroundLoop is enabled
+ * (default), the GIF cycle matches the exact Steam background loop (e.g. 1.0 s).
  */
 function buildGifFrameSchedule(
   decodedGifs: CachedAnimatedGif[],
   hasVideoSource: boolean,
-  videoDurationSec: number
+  videoDurationSec: number,
+  targetFps = 15,
+  gifLoopSettings?: GifLoopSettings
 ): GifFrameScheduleItem[] {
   const MAX_FRAMES = 180;
   const MAX_DURATION_SEC = 12;
+  const matchBg = gifLoopSettings?.matchBackgroundLoop ?? true;
+
+  // Priority 1: exact match to animated Steam background loop duration when enabled
+  if (
+    matchBg &&
+    hasVideoSource &&
+    Number.isFinite(videoDurationSec) &&
+    videoDurationSec > 0
+  ) {
+    const exactDur = Math.min(MAX_DURATION_SEC, Math.max(0.4, videoDurationSec));
+    const frameCount = Math.max(4, Math.min(MAX_FRAMES, Math.round(exactDur * targetFps)));
+    const delayMs = Math.max(20, Math.round((exactDur * 1000) / frameCount));
+    return Array.from({ length: frameCount }, (_, i) => ({
+      timeSec: (i / frameCount) * exactDur,
+      delayMs,
+    }));
+  }
+
+  // Priority 2: manual duration override when user explicitly disabled background sync
+  if (!matchBg && gifLoopSettings && gifLoopSettings.manualDurationSec > 0) {
+    const manualDur = Math.min(MAX_DURATION_SEC, Math.max(0.5, gifLoopSettings.manualDurationSec));
+    const frameCount = Math.max(5, Math.min(MAX_FRAMES, Math.round(manualDur * targetFps)));
+    const delayMs = Math.max(20, Math.round((manualDur * 1000) / frameCount));
+    return Array.from({ length: frameCount }, (_, i) => ({
+      timeSec: (i / frameCount) * manualDur,
+      delayMs,
+    }));
+  }
 
   if (decodedGifs.length > 0) {
     const longest = decodedGifs.reduce((best, cur) =>
@@ -333,14 +687,14 @@ function buildGifFrameSchedule(
 
     const totalSec = Math.min(
       MAX_DURATION_SEC,
-      Math.max(1, longest.totalDurationMs / 1000)
+      Math.max(0.5, longest.totalDurationMs / 1000)
     );
     const nativeFps =
       longest.totalDurationMs > 0
         ? (longest.frames.length / (longest.totalDurationMs / 1000))
-        : 15;
-    const fps = Math.max(10, Math.min(25, Math.round(nativeFps || 15)));
-    const frameCount = Math.max(10, Math.min(MAX_FRAMES, Math.round(totalSec * fps)));
+        : targetFps;
+    const fps = Math.max(8, Math.min(targetFps, Math.round(nativeFps || targetFps)));
+    const frameCount = Math.max(6, Math.min(MAX_FRAMES, Math.round(totalSec * fps)));
     const delayMs = Math.max(20, Math.round((totalSec * 1000) / frameCount));
     return Array.from({ length: frameCount }, (_, i) => ({
       timeSec: (i / frameCount) * totalSec,
@@ -348,13 +702,11 @@ function buildGifFrameSchedule(
     }));
   }
 
-  // Video background / shimmer / procedural animation fallback
   const fallbackDur =
     hasVideoSource && Number.isFinite(videoDurationSec) && videoDurationSec > 0
-      ? Math.min(6, Math.max(2.5, videoDurationSec))
-      : 4.0;
-  const fps = 15;
-  const frameCount = Math.max(15, Math.min(MAX_FRAMES, Math.round(fallbackDur * fps)));
+      ? Math.min(MAX_DURATION_SEC, Math.max(0.5, videoDurationSec))
+      : Math.min(MAX_DURATION_SEC, Math.max(0.5, gifLoopSettings?.manualDurationSec ?? 4.0));
+  const frameCount = Math.max(6, Math.min(MAX_FRAMES, Math.round(fallbackDur * targetFps)));
   const delayMs = Math.max(20, Math.round((fallbackDur * 1000) / frameCount));
   return Array.from({ length: frameCount }, (_, i) => ({
     timeSec: (i / frameCount) * fallbackDur,
@@ -380,23 +732,13 @@ async function loadAvatarImageWithFallback(url: string): Promise<HTMLImageElemen
  */
 export async function exportStudioToZip(
   opts: StudioExportOptions
-): Promise<{ isGif: boolean; files: Array<{ name: string; sizeBytes: number; overLimit: boolean }> }> {
+): Promise<{
+  isGif: boolean;
+  files: StudioExportFileSummary[];
+  zipBlob: Blob;
+}> {
   const extraZones = (opts.extraZones ?? []).filter((z) => z.slots.length > 0);
-  const animated =
-    (opts.mode !== 'avatar' && isSceneAnimated(opts)) ||
-    extraZones
-      .filter((z) => z.id !== 'avatar')
-      .some((z) =>
-        isSceneAnimated({
-          background: opts.background,
-          frameSettings: z.scene.frameSettings,
-          effectSettings: z.scene.effectSettings,
-          characterAnim: z.scene.characterAnim,
-          glitchSettings: z.scene.glitchSettings,
-          layers: z.scene.layers,
-          groupFlags: z.scene.groupFlags,
-        })
-      );
+  let anyExportAnimated = false;
   const {
     slots,
     zipFilename,
@@ -456,8 +798,16 @@ export async function exportStudioToZip(
     }
   }
 
-  // Re-evaluate animation state after actually decoding any GIF layers
-  const effectiveAnimated = animated || loadedLayerGifs.size > 0;
+  // Evaluate primary showcase format independently using actual loaded images & decoded GIFs
+  const primaryAnalysis = analyzeSceneAnimation({
+    ...opts,
+    slots,
+    layerOrder,
+    loadedLayerImgs,
+    loadedLayerGifs,
+  });
+  const effectiveAnimated = opts.mode !== 'avatar' && primaryAnalysis.isAnimated;
+  anyExportAnimated = effectiveAnimated;
 
   // Supersample static PNG exports at 2x for razor-sharp text, frames, and edges
   // (GIF stays 1x for fast encoding and keeping files under Steam's 5 MB limit).
@@ -539,7 +889,7 @@ export async function exportStudioToZip(
             renderH,
             glitchSettings.mode,
             glitchSettings.strength,
-            timeSec
+            timeSec * Math.max(0.2, Math.min(3, glitchSettings.speed ?? 1))
           );
           gCtx.save();
           gCtx.scale(ss, ss);
@@ -598,7 +948,7 @@ export async function exportStudioToZip(
             renderH,
             glitchSettings.mode,
             glitchSettings.strength,
-            timeSec
+            timeSec * Math.max(0.2, Math.min(3, glitchSettings.speed ?? 1))
           );
           gCtx.save();
           gCtx.scale(ss, ss);
@@ -637,7 +987,7 @@ export async function exportStudioToZip(
               renderH,
               glitchSettings.mode,
               glitchSettings.strength,
-              timeSec
+              timeSec * Math.max(0.2, Math.min(3, glitchSettings.speed ?? 1))
             );
             prevCtx.drawImage(txtCanvas, 0, 0, worldW, worldH);
           }
@@ -700,13 +1050,13 @@ export async function exportStudioToZip(
         renderH,
         glitchSettings.mode,
         glitchSettings.strength,
-        timeSec
+        timeSec * Math.max(0.2, Math.min(3, glitchSettings.speed ?? 1))
       );
     }
   };
 
   const zip = new JSZip();
-  const outputFiles: Array<{ name: string; sizeBytes: number; overLimit: boolean }> = [];
+  const outputFiles: StudioExportFileSummary[] = [];
   const exportedEntries: ExportedReadmeFileEntry[] = [];
   const primaryZoneId = opts.showcasesMeta?.[0]?.id || 'primary';
 
@@ -784,16 +1134,18 @@ export async function exportStudioToZip(
           });
         }
       } else {
+        const primaryQ = resolveShowcaseQuality(opts.exportQuality);
         const hasVideoSrc = Boolean(bgVideo || shimmerVideo || effectVideo);
-        const videoDur = Math.max(
-          bgVideo?.duration || 0,
-          shimmerVideo?.duration || 0,
-          effectVideo?.duration || 0
-        );
+        const videoDur =
+          bgVideo && Number.isFinite(bgVideo.duration) && bgVideo.duration > 0
+            ? bgVideo.duration
+            : Math.max(shimmerVideo?.duration || 0, effectVideo?.duration || 0);
         const schedule = buildGifFrameSchedule(
           Array.from(loadedLayerGifs.values()),
           hasVideoSrc,
-          videoDur
+          videoDur,
+          primaryQ.fps,
+          opts.gifLoopSettings
         );
         const frameCount = schedule.length;
 
@@ -836,8 +1188,14 @@ export async function exportStudioToZip(
               item.canvas.width,
               item.canvas.height
             ).data;
-            const palette = quantize(pixels, 256, { format: 'rgb565' });
-            const indexed = applyPalette(pixels, palette, 'rgb565');
+            const primaryQ = resolveShowcaseQuality(opts.exportQuality);
+            const { palette, indexed } = quantizeAndMapHighQualityGifFrame(
+              pixels,
+              item.canvas.width,
+              item.canvas.height,
+              primaryQ.maxColors,
+              primaryQ.ditherSpread
+            );
             item.encoder.writeFrame(indexed, item.canvas.width, item.canvas.height, {
               palette,
               delay: step.delayMs,
@@ -859,6 +1217,7 @@ export async function exportStudioToZip(
             name: item.gifName,
             sizeBytes: blob.size,
             overLimit: blob.size >= STEAM_GIF_LIMIT_BYTES,
+            zoneId: primaryZoneId,
           });
           exportedEntries.push({
             name: item.gifName,
@@ -925,22 +1284,6 @@ export async function exportStudioToZip(
       const zBounds = getShowcaseBounds(zone.slots);
       const zW = Math.max(1, Math.round(zBounds.width));
       const zH = Math.max(1, Math.round(zBounds.height));
-      // Steam does NOT allow uploading custom animated GIF avatars — always export static 2x PNG.
-      const zAnimated =
-        zone.id === 'avatar'
-          ? false
-          : isSceneAnimated({
-              background,
-              frameSettings: zone.scene.frameSettings,
-              effectSettings: zone.scene.effectSettings,
-              characterAnim: zone.scene.characterAnim,
-              glitchSettings: zone.scene.glitchSettings,
-              layers: zone.scene.layers,
-              groupFlags: zone.scene.groupFlags,
-            });
-      const zSs = zAnimated ? 1 : 2;
-      const zRW = zW * zSs;
-      const zRH = zH * zSs;
 
       const zFrameImg = zone.scene.frameSettings.assetUrl
         ? await loadImg(zone.scene.frameSettings.assetUrl)
@@ -977,6 +1320,28 @@ export async function exportStudioToZip(
           if (im) zLayerImgs.set(l.id, im);
         }
       }
+
+      // Steam does NOT allow uploading custom animated GIF avatars — always export static 2x PNG.
+      const zAnimated =
+        zone.id === 'avatar'
+          ? false
+          : analyzeSceneAnimation({
+              background,
+              frameSettings: zone.scene.frameSettings,
+              effectSettings: zone.scene.effectSettings,
+              characterAnim: zone.scene.characterAnim,
+              glitchSettings: zone.scene.glitchSettings,
+              layers: zone.scene.layers,
+              groupFlags: zone.scene.groupFlags,
+              layerOrder: zone.scene.layerOrder,
+              slots: zone.slots,
+              loadedLayerImgs: zLayerImgs,
+              loadedLayerGifs: zLayerGifs,
+            }).isAnimated;
+      if (zAnimated) anyExportAnimated = true;
+      const zSs = zAnimated ? 1 : 2;
+      const zRW = zW * zSs;
+      const zRH = zH * zSs;
 
       const zMaster = document.createElement('canvas');
       zMaster.width = zRW;
@@ -1111,7 +1476,7 @@ export async function exportStudioToZip(
             zRH,
             zone.scene.glitchSettings.mode,
             zone.scene.glitchSettings.strength,
-            tSec
+            tSec * Math.max(0.2, Math.min(3, zone.scene.glitchSettings.speed ?? 1))
           );
         }
       };
@@ -1188,16 +1553,18 @@ export async function exportStudioToZip(
               });
             }
           } else {
+            const zQ = resolveShowcaseQuality(zone.exportQuality);
             const zHasVideoSrc = Boolean(bgVideo || zShimmerVid || zFxVid);
-            const zVideoDur = Math.max(
-              bgVideo?.duration || 0,
-              zShimmerVid?.duration || 0,
-              zFxVid?.duration || 0
-            );
+            const zVideoDur =
+              bgVideo && Number.isFinite(bgVideo.duration) && bgVideo.duration > 0
+                ? bgVideo.duration
+                : Math.max(zShimmerVid?.duration || 0, zFxVid?.duration || 0);
             const zSchedule = buildGifFrameSchedule(
               Array.from(zLayerGifs.values()),
               zHasVideoSrc,
-              zVideoDur
+              zVideoDur,
+              zQ.fps,
+              opts.gifLoopSettings
             );
             const encoders = zone.slots.map((slot) => {
               const c = document.createElement('canvas');
@@ -1228,9 +1595,15 @@ export async function exportStudioToZip(
                   item.canvas.height
                 );
                 const px = item.ctx.getImageData(0, 0, item.canvas.width, item.canvas.height).data;
-                const pal = quantize(px, 256, { format: 'rgb565' });
+                const { palette: pal, indexed } = quantizeAndMapHighQualityGifFrame(
+                  px,
+                  item.canvas.width,
+                  item.canvas.height,
+                  zQ.maxColors,
+                  zQ.ditherSpread
+                );
                 item.encoder.writeFrame(
-                  applyPalette(px, pal, 'rgb565'),
+                  indexed,
                   item.canvas.width,
                   item.canvas.height,
                   {
@@ -1251,6 +1624,7 @@ export async function exportStudioToZip(
                 name: item.gifName,
                 sizeBytes: blob.size,
                 overLimit: blob.size >= STEAM_GIF_LIMIT_BYTES,
+                zoneId: zone.id,
               });
               exportedEntries.push({
                 name: item.gifName,
@@ -1279,7 +1653,7 @@ export async function exportStudioToZip(
       zipFilename: opts.zipFilename,
       mode: opts.mode ?? 'artwork',
       workshopRows: opts.workshopRows ?? 1,
-      isGif: effectiveAnimated,
+      isGif: anyExportAnimated,
       slots: allReadmeSlots,
       files: outputFiles,
       background: opts.background,
@@ -1294,10 +1668,12 @@ export async function exportStudioToZip(
 
     onProgress?.(96, 'Упаковка ZIP...');
     const archive = await zip.generateAsync({ type: 'blob' });
-    saveAs(archive, zipFilename);
+    if (!opts.skipDownload) {
+      saveAs(archive, zipFilename);
+    }
     onProgress?.(100, 'Готово');
 
-    return { isGif: effectiveAnimated, files: outputFiles };
+    return { isGif: anyExportAnimated, files: outputFiles, zipBlob: archive };
   } finally {
     if (bgVideo) {
       bgVideo.pause();

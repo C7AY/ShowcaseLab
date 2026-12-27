@@ -9,6 +9,7 @@ import type {
   ShowcaseMode,
   WorkshopRows,
 } from '../types/builder';
+import { buildSteamMediaProxyUrl } from './steamProfileImport';
 
 export interface ShareablePresetConfig {
   version: 1;
@@ -262,8 +263,17 @@ async function packLayersForPackage(
 export async function exportPresetPackageZip(
   draft: BuilderDraft,
   title: string,
-  author = 'Пользователь'
-): Promise<{ filename: string; assetCount: number; sizeBytes: number }> {
+  author = 'Пользователь',
+  options?: {
+    renderedShowcaseZipBlob?: Blob;
+    onProgress?: (percent: number, label: string) => void;
+  }
+): Promise<{
+  filename: string;
+  assetCount: number;
+  showcaseFileCount: number;
+  sizeBytes: number;
+}> {
   const zip = new JSZip();
   const assetMap: PresetPackageManifest['assetMap'] = {};
   const dedupe: AssetDedupeContext = {
@@ -305,6 +315,48 @@ export async function exportPresetPackageZip(
       );
       bg.url = '';
       bg._assetKey = key;
+    }
+  } else if (/^https?:\/\//i.test(draft.background.url)) {
+    // Also save remote Steam/HTTP backgrounds locally into assets/ so the project ZIP
+    // is completely self-contained, while preserving sourceType/dbId/url for Steam links.
+    options?.onProgress?.(88, 'Сохранение фона профиля в архив...');
+    let remoteBgBlob: Blob | null = null;
+    try {
+      const directRes = await fetch(draft.background.url);
+      if (directRes.ok) {
+        const candidate = await directRes.blob();
+        if (candidate.size > 0) remoteBgBlob = candidate;
+      }
+    } catch {
+      remoteBgBlob = null;
+    }
+    if (!remoteBgBlob) {
+      try {
+        const proxyRes = await fetch(buildSteamMediaProxyUrl(draft.background.url));
+        if (proxyRes.ok) {
+          const candidate = await proxyRes.blob();
+          if (candidate.size > 0) remoteBgBlob = candidate;
+        }
+      } catch {
+        remoteBgBlob = null;
+      }
+    }
+    if (remoteBgBlob) {
+      const mimeType =
+        draft.background.mimeType ||
+        remoteBgBlob.type ||
+        (draft.background.isVideo ? 'video/mp4' : 'image/jpeg');
+      const key = await storeUniqueAssetBlob(
+        remoteBgBlob,
+        mimeType,
+        draft.background.name || 'background',
+        'background',
+        zip,
+        assetMap,
+        dedupe
+      );
+      bg._backupAssetKey = key;
+      bg.mimeType = mimeType;
     }
   }
 
@@ -386,6 +438,7 @@ export async function exportPresetPackageZip(
       frameSettings: draft.frameSettings,
       effectSettings: draft.effectSettings,
       glitchSettings: draft.glitchSettings,
+      gifLoopSettings: draft.gifLoopSettings,
       showcases,
       secondaryScene,
       avatarEnabled: draft.avatarEnabled,
@@ -396,22 +449,49 @@ export async function exportPresetPackageZip(
     },
   };
 
+  let showcaseFileCount = 0;
+  if (options?.renderedShowcaseZipBlob) {
+    options?.onProgress?.(94, 'Добавление готовой витрины в проект...');
+    const layoutZip = await JSZip.loadAsync(options.renderedShowcaseZipBlob);
+    const entries = Object.values(layoutZip.files).filter((entry) => !entry.dir);
+    for (const entry of entries) {
+      const data = await entry.async('uint8array');
+      zip.file(`showcase/${entry.name}`, data);
+      showcaseFileCount += 1;
+    }
+  }
+
   zip.file('preset.json', JSON.stringify(manifest, null, 2));
   const readme = [
     `ShowCaseLab — Проект «${cleanTitle}»`,
     `Автор: ${manifest.author}`,
     `Дата сохранения: ${manifest.exportedAt}`,
-    `Вложенных медиафайлов: ${Object.keys(assetMap).length}`,
+    `Исходных медиафайлов (assets/): ${Object.keys(assetMap).length}`,
+    `Файлов готовой витрины (showcase/): ${showcaseFileCount}`,
+    '',
+    'Содержимое архива:',
+    '• preset.json — все настройки, слои, тексты, эффекты и расположение витрин',
+    '• assets/     — исходные медиафайлы (включая загруженные слои и сохранённый фон)',
+    ...(showcaseFileCount > 0
+      ? ['• showcase/   — готовые нарезанные PNG/GIF витрины, аватар и инструкция для Steam']
+      : []),
     '',
     'Как открыть и продолжить редактирование:',
-    'Перетащите этот .zip файл прямо в «Конструктор» или в раздел «Примеры работ» в ShowCaseLab.',
+    'Перетащите этот .zip файл прямо в «Конструктор» или нажмите «Открыть» в окне сохранения.',
   ].join('\r\n');
   zip.file('README.txt', readme);
 
+  options?.onProgress?.(97, 'Упаковка архива проекта...');
   const blob = await zip.generateAsync({ type: 'blob' });
   const filename = `${safeSlug(cleanTitle)}.zip`;
   saveAs(blob, filename);
-  return { filename, assetCount: Object.keys(assetMap).length, sizeBytes: blob.size };
+  options?.onProgress?.(100, 'Готово');
+  return {
+    filename,
+    assetCount: Object.keys(assetMap).length,
+    showcaseFileCount,
+    sizeBytes: blob.size,
+  };
 }
 
 async function restoreLayersFromPackage(
@@ -540,6 +620,7 @@ export async function importPresetPackageFile(file: File): Promise<{
           frameSettings: d.frameSettings as BuilderDraft['frameSettings'],
           effectSettings: d.effectSettings as BuilderDraft['effectSettings'],
           glitchSettings: d.glitchSettings as BuilderDraft['glitchSettings'],
+          gifLoopSettings: d.gifLoopSettings as BuilderDraft['gifLoopSettings'],
           showcases: restoredShowcases,
           secondaryScene: restoredSecondaryScene,
           avatarEnabled: d.avatarEnabled as boolean | undefined,
@@ -581,6 +662,30 @@ export async function importPresetPackageFile(file: File): Promise<{
 
   if (typeof rawBg._assetKey === 'string' && assetMap[rawBg._assetKey]) {
     const meta = assetMap[rawBg._assetKey];
+    const entry = zip.file(meta.path);
+    if (entry) {
+      const ab = await entry.async('arraybuffer');
+      const blob = new Blob([ab], { type: meta.mimeType });
+      const url = URL.createObjectURL(blob);
+      createdObjectUrls.push(url);
+      background = {
+        sourceType: 'file',
+        url,
+        name: meta.name || String(rawBg.name || 'Фон из пакета'),
+        mimeType: meta.mimeType,
+        isVideo: Boolean(rawBg.isVideo),
+        localFile: blob,
+        naturalWidth: Number(rawBg.naturalWidth) || 1920,
+        naturalHeight: Number(rawBg.naturalHeight) || 1080,
+      };
+    }
+  } else if (
+    typeof rawBg._backupAssetKey === 'string' &&
+    assetMap[rawBg._backupAssetKey] &&
+    !rawBg.url
+  ) {
+    // Offline fallback if a previously remote Steam background has no URL saved
+    const meta = assetMap[rawBg._backupAssetKey];
     const entry = zip.file(meta.path);
     if (entry) {
       const ab = await entry.async('arraybuffer');
@@ -653,6 +758,7 @@ export async function importPresetPackageFile(file: File): Promise<{
       frameSettings: d.frameSettings as BuilderDraft['frameSettings'],
       effectSettings: d.effectSettings as BuilderDraft['effectSettings'],
       glitchSettings: d.glitchSettings as BuilderDraft['glitchSettings'],
+      gifLoopSettings: d.gifLoopSettings as BuilderDraft['gifLoopSettings'],
       showcases,
       secondaryScene,
       avatarEnabled: d.avatarEnabled as boolean | undefined,
